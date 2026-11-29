@@ -327,21 +327,23 @@ function collectAttentionItems(d) {
     ? d.radar_summary.attention_items
     : [];
   const subs = Array.isArray(d?.subagents) ? d.subagents : [];
+  const subById = new Map(subs.filter((s) => s?.id).map((s) => [String(s.id), s]));
   const seen = new Set();
   const list = [];
 
   for (const it of radarItems) {
     const id = String(it?.session_id || "");
     if (id) seen.add(id);
+    const matchingSub = id ? subById.get(id) : null;
     list.push({
       kind: "radar",
       id,
       title: String(it?.title || id.slice(0, 12) || "session"),
       client: String(it?.client || "agy"),
       state: String(it?.state || "stalled").toLowerCase(),
-      idle_secs: Number(it?.idle_secs || 0),
+      idle_secs: Number(it?.idle_secs || matchingSub?.idle_secs || 0),
       alert_reason: String(it?.alert_reason || it?.state || "needs attention"),
-      rescue_prompt: "",
+      rescue_prompt: String(matchingSub?.rescue_prompt || "").trim(),
     });
   }
 
@@ -667,7 +669,16 @@ function render() {
   const ttlBadgeText = `${fmtDurationSec(w.ttl)} ${w.source === "empirical" ? t("ttlEmpirical") : t("ttlDefault")}`;
   const modelName = h.active_model || "—";
 
-  const quotaAlerts = Array.isArray(d?.quota_alerts) ? d.quota_alerts : [];
+  const rawQuotaAlerts = Array.isArray(d?.quota_alerts) ? d.quota_alerts : [];
+  // Keep healthy Orchestrator sessions calm: topbar already displays [Orchestrator] badge
+  const quotaAlerts = rawQuotaAlerts.filter((al) => {
+    const code = String(al?.code || "").toLowerCase();
+    const sev = String(al?.severity || "info").toLowerCase();
+    if (isOrchestrator && code === "orchestrator_active" && sev === "info") {
+      return false;
+    }
+    return true;
+  });
   const alertsHtml = quotaAlerts.length
     ? `<div class="alerts-drawer" data-quota-alerts="1" role="region" aria-label="Quota Alerts">
         ${quotaAlerts

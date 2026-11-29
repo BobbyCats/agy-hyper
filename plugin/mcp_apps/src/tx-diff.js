@@ -283,15 +283,36 @@ function applyToolResult(result) {
     }
   }
 
+  if (sc.preflight === true && sc.tx_id) {
+    const pfTxId = String(sc.tx_id);
+    const files = Array.isArray(sc.files) ? sc.files : [];
+    const driftCount = Number(
+      sc.drift_count ?? files.filter((f) => Boolean(f?.drifted)).length
+    );
+    state.action = "rollback";
+    state.confirmRollbackTxId = pfTxId;
+    state.preflightResult = {
+      supported: true,
+      tx_id: pfTxId,
+      files,
+      drift_count: driftCount,
+      requires_force: Boolean(sc.requires_force || driftCount > 0),
+      rewind_note: String(sc.rewind_note || "").trim() || t("defaultRewindNote"),
+    };
+  }
+
   const preferred =
     sc.selected_tx_id ||
     sc.diff?.tx_id ||
     sc.rollback?.tx_id ||
+    (sc.preflight === true ? sc.tx_id : "") ||
     state.selectedTxId ||
     state.transactions[0]?.tx_id ||
     "";
 
-  if (preferred && (!state.transactions.length || state.transactions.some((x) => x.tx_id === preferred))) {
+  if (sc.preflight === true && sc.tx_id) {
+    state.selectedTxId = String(sc.tx_id);
+  } else if (preferred && (!state.transactions.length || state.transactions.some((x) => x.tx_id === preferred))) {
     state.selectedTxId = preferred;
   } else {
     state.selectedTxId = state.transactions[0]?.tx_id || preferred;

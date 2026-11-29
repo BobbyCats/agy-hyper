@@ -557,6 +557,27 @@ async function testTxDiff(js) {
     await tick(30);
     assert.ok(h.appEl.innerHTML.includes("data-confirm-rb"), "Unsupported preflight must gracefully fall back to confirmation drawer");
 
+    // Direct hyper_tx preflight tool-result must render pre-flight drawer directly (not emptyTx)
+    h.deliverFromHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: {
+        content: [{ type: "text", text: "Pre-flight tx-9999: 1 file(s), 1 drifted (requires_force=true)." }],
+        structuredContent: {
+          preflight: true,
+          tx_id: "tx-9999",
+          files: [{ path: "src/main.rs", exists: true, current_etag: "aaa", expected_post_etag: "bbb", drifted: true }],
+          drift_count: 1,
+          requires_force: true,
+          rewind_note: "AGY Hyper WAL rewinds workspace files only.",
+        },
+      },
+    });
+    await tick(25);
+    assert.ok(h.appEl.innerHTML.includes("tx-9999"), "Direct preflight result must select tx_id");
+    assert.ok(h.appEl.innerHTML.includes("preflight-drawer"), "Direct preflight result must render preflight drawer");
+    assert.ok(h.appEl.innerHTML.includes("--force"), "Direct drifted preflight must flag --force");
+
     // Live theme & locale switch via host-context-changed
     h.deliverFromHost({
       jsonrpc: "2.0",
@@ -838,6 +859,30 @@ async function testCockpitActionStrip(js) {
     assert.ok(!h.appEl.innerHTML.includes("data-quota-alerts"), "Healthy snapshot must hide quota alerts drawer");
     assert.ok(!h.appEl.innerHTML.includes("data-orchestrator-badge"), "Inactive orchestrator must hide badge");
     assert.ok(!h.appEl.innerHTML.includes("data-radar-attention"), "Healthy radar must collapse attention drawer quietly");
+
+    // Healthy Orchestrator session: header badge shows, redundant info orchestrator_active alert stays collapsed
+    h.deliverFromHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: {
+          ...sampleCockpitHealthy(),
+          orchestrator_active: true,
+          quota_alerts: [
+            {
+              code: "orchestrator_active",
+              severity: "info",
+              title: "Orchestrator mode active",
+              detail: "Intentional planner + executor delegation.",
+            },
+          ],
+        },
+      },
+    });
+    await tick(20);
+    assert.ok(h.appEl.innerHTML.includes("data-orchestrator-badge"), "Healthy orchestrator must show header badge");
+    assert.ok(!h.appEl.innerHTML.includes("data-quota-alerts"), "Healthy orchestrator info-only alert must keep alerts drawer collapsed");
   } finally {
     h.cleanup();
   }

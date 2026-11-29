@@ -1889,6 +1889,7 @@ fn build_cockpit_app_payload_with(
                         "role": role,
                         "state": state,
                         "stalled": s.stalled,
+                        "idle_secs": s.idle_secs,
                         "crash_loop_count": s.consecutive_error_streak,
                         "context_tokens": s.total_tokens,
                         "rescue_prompt": rescue_prompt
