@@ -12,8 +12,9 @@ use hyper_core::usage::{
     default_brain_dirs, now_epoch_ms, UsageLedger, UsageWindow, UsageWindowReport,
 };
 use hyper_core::wal::{
-    format_epoch_ms_rfc3339, inspect_transaction_diff, list_transactions, rollback_transaction,
-    RollbackResult, WalManifest,
+    format_epoch_ms_rfc3339, inspect_transaction_diff, list_transactions,
+    preflight_rollback_transaction, rollback_transaction, RollbackResult, WalManifest,
+    WAL_REWIND_NOTE,
 };
 use hyper_daemon::client::{ensure_and_send, send_request, send_request_with_timeout};
 use hyper_daemon::protocol::{
@@ -1228,11 +1229,18 @@ fn build_tx_diff_json(
         capped.trim_end_matches('\n').to_string()
     };
 
-    Ok(json!({
+    let mut diff_obj = json!({
         "tx_id": payload.tx_id,
         "diff_text": diff_text,
-        "files": files
-    }))
+        "files": files,
+        "rewind_note": WAL_REWIND_NOTE
+    });
+    if let Ok(pf) = preflight_rollback_transaction(wal_dir, tx_id) {
+        if let Ok(pf_val) = serde_json::to_value(pf) {
+            diff_obj["preflight"] = pf_val;
+        }
+    }
+    Ok(diff_obj)
 }
 
 fn build_rollback_json(rb: &RollbackResult) -> Value {
@@ -1269,7 +1277,8 @@ fn build_rollback_json(rb: &RollbackResult) -> Value {
         "message": message,
         "restored_files": restored_files,
         "removed_created_files": rb.removed_created_files,
-        "skipped_or_conflicts": rb.skipped_or_conflicts
+        "skipped_or_conflicts": rb.skipped_or_conflicts,
+        "rewind_note": WAL_REWIND_NOTE
     })
 }
 
@@ -1372,7 +1381,8 @@ fn handle_tx_in(
                 "workspace": ws_str,
                 "transactions": tx_items,
                 "selected_tx_id": tx_id,
-                "diff": diff_val
+                "diff": diff_val,
+                "rewind_note": WAL_REWIND_NOTE
             });
             Ok(ToolCallOutput::with_structured(text, structured))
         }
@@ -1381,12 +1391,37 @@ fn handle_tx_in(
                 .get("tx_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("rollback requires 'tx_id'"))?;
+            let preflight = args
+                .get("preflight")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if preflight {
+                let pf = preflight_rollback_transaction(wal_dir, tx_id)?;
+                let pf_val = serde_json::to_value(&pf)?;
+                let text = format!(
+                    "Pre-flight {}: {} file(s), {} drifted (requires_force={}). {}",
+                    pf.tx_id,
+                    pf.files.len(),
+                    pf.drift_count,
+                    pf.requires_force,
+                    pf.rewind_note
+                );
+                return Ok(ToolCallOutput::with_structured(text, pf_val));
+            }
             let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             let rb = rollback_transaction(wal_dir, tx_id, force)?;
+            let notify_ws = (!rb.workspace_root.trim().is_empty())
+                .then(|| rb.workspace_root.clone())
+                .or_else(|| workspace.map(String::from));
             if emit_telemetry {
+                if let Some(ws) = notify_ws.as_ref() {
+                    let _ = ensure_and_send(&DaemonRequest::NotifyChange {
+                        workspace: ws.clone(),
+                    });
+                }
                 record_telemetry(
                     "rollback",
-                    workspace.map(String::from),
+                    notify_ws,
                     started.elapsed().as_millis() as u64,
                     0,
                     0,
@@ -1402,7 +1437,8 @@ fn handle_tx_in(
                 "workspace": ws_str,
                 "transactions": tx_items,
                 "selected_tx_id": tx_id,
-                "rollback": build_rollback_json(&rb)
+                "rollback": build_rollback_json(&rb),
+                "rewind_note": WAL_REWIND_NOTE
             });
             Ok(ToolCallOutput::with_structured(
                 serde_json::to_string_pretty(&rb)?,
@@ -1507,12 +1543,37 @@ fn handle_app_tx_rollback_in(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("hyper_app_tx_rollback requires 'tx_id'"))?;
+    let preflight = args
+        .get("preflight")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if preflight {
+        let pf = preflight_rollback_transaction(wal_dir, tx_id)?;
+        let structured = serde_json::to_value(&pf)?;
+        let msg = format!(
+            "Pre-flight {}: {} file(s), {} drifted (requires_force={}). {}",
+            pf.tx_id,
+            pf.files.len(),
+            pf.drift_count,
+            pf.requires_force,
+            pf.rewind_note
+        );
+        return Ok(ToolCallOutput::with_structured(msg, structured));
+    }
     let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
     let rb = rollback_transaction(wal_dir, tx_id, force)?;
+    let notify_ws = (!rb.workspace_root.trim().is_empty())
+        .then(|| rb.workspace_root.clone())
+        .or_else(|| workspace.map(String::from));
     if emit_telemetry {
+        if let Some(ws) = notify_ws.as_ref() {
+            let _ = ensure_and_send(&DaemonRequest::NotifyChange {
+                workspace: ws.clone(),
+            });
+        }
         record_telemetry(
             "rollback",
-            workspace.map(String::from),
+            notify_ws,
             started.elapsed().as_millis() as u64,
             0,
             0,
@@ -1922,7 +1983,10 @@ fn build_cockpit_app_payload_with(
             "split_cache_drop_pct": audit_report.split_cache.headline_cache_drop_pct,
             "top_findings": top_findings
         },
-        "recent_txs": recent_txs
+        "recent_txs": recent_txs,
+        "quota_alerts": snapshot.quota_alerts,
+        "orchestrator_active": snapshot.orchestrator_active,
+        "radar_summary": snapshot.radar_summary
     })
 }
 
@@ -1957,6 +2021,26 @@ fn format_cockpit_text_summary(payload: &Value) -> String {
         .as_array()
         .map(Vec::len)
         .unwrap_or(0);
+    let orch_note = if payload["orchestrator_active"].as_bool().unwrap_or(false) {
+        " · Orchestrator"
+    } else {
+        ""
+    };
+    let alert_titles: Vec<&str> = payload["quota_alerts"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|a| a["severity"].as_str() != Some("info"))
+                .filter_map(|a| a["title"].as_str())
+                .take(3)
+                .collect()
+        })
+        .unwrap_or_default();
+    let alert_line = if alert_titles.is_empty() {
+        String::new()
+    } else {
+        format!("\nAlerts: {}", alert_titles.join(" | "))
+    };
 
     let model_note = if model.is_empty() {
         "n/a".to_string()
@@ -1964,11 +2048,12 @@ fn format_cockpit_text_summary(payload: &Value) -> String {
         model.to_string()
     };
     let text = format!(
-        "# AGY Hyper Cockpit v{} (profile: {})\n\
+        "# AGY Hyper Cockpit v{} (profile: {}{})\n\
          Health: {} · Context: {:.1}k/{:.0}k · Cache: {:.1}% (TTL {}s) · Model: {}\n\
-         Subagents: {} ({} needing attention) · Usage ({}): ${:.2} USD · Audit: {} · WAL TXs: {}",
+         Subagents: {} ({} needing attention) · Usage ({}): ${:.2} USD · Audit: {} · WAL TXs: {}{}",
         ver,
         profile,
+        orch_note,
         level.to_uppercase(),
         ctx_tok as f64 / 1000.0,
         ctx_lim as f64 / 1000.0,
@@ -1980,7 +2065,8 @@ fn format_cockpit_text_summary(payload: &Value) -> String {
         u_win,
         est_usd,
         grade,
-        tx_count
+        tx_count,
+        alert_line
     );
     let (capped, _) = truncate_utf8_bytes(&text, MAX_COCKPIT_TEXT_BYTES);
     capped.to_string()
@@ -2193,6 +2279,7 @@ fn tool_definitions(cfg: &HyperConfig) -> Value {
                     "action": { "type": "string", "enum": ["list", "diff", "rollback", "drill"] },
                     "tx_id": { "type": "string" },
                     "force": { "type": "boolean" },
+                    "preflight": { "type": "boolean", "default": false, "description": "Read-only rollback drift check without mutating files." },
                     "handle_id": { "type": "string" },
                     "offset_lines": { "type": "integer" },
                     "limit_lines": { "type": "integer" },
@@ -2247,7 +2334,7 @@ fn tool_definitions(cfg: &HyperConfig) -> Value {
         }),
         json!({
             "name": "hyper_app_tx_rollback",
-            "description": "App-only: safely rollback a WAL transaction by tx_id.",
+            "description": "App-only: safely rollback a WAL transaction by tx_id, or run read-only ETag drift pre-flight when preflight=true.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
             "_meta": {
                 "ui": {
@@ -2259,7 +2346,8 @@ fn tool_definitions(cfg: &HyperConfig) -> Value {
                 "required": ["tx_id"],
                 "properties": {
                     "tx_id": { "type": "string" },
-                    "force": { "type": "boolean", "default": false }
+                    "force": { "type": "boolean", "default": false },
+                    "preflight": { "type": "boolean", "default": false }
                 }
             }
         }),
@@ -2648,6 +2736,54 @@ mod tests {
         assert_eq!(diff_sc["files"][0]["path"], "src/lib.rs");
         assert_eq!(diff_sc["files"][0]["added"], 1);
         assert_eq!(diff_sc["files"][0]["removed"], 1);
+        assert_eq!(diff_sc["rewind_note"], hyper_core::wal::WAL_REWIND_NOTE);
+        assert_eq!(diff_sc["preflight"]["drift_count"], 0);
+        assert_eq!(diff_sc["preflight"]["requires_force"], false);
+
+        // 2b. hyper_app_tx_rollback with preflight=true (clean & drifted) performs read-only check without mutating files
+        let pf_clean_out = handle_app_tx_rollback_in(
+            &wal,
+            Some(ws.to_str().unwrap()),
+            json!({ "tx_id": tx_res.tx_id, "preflight": true }),
+            Instant::now(),
+            false,
+        )
+        .unwrap();
+        let pf_clean = pf_clean_out
+            .structured_content
+            .expect("preflight structuredContent");
+        assert_eq!(pf_clean["preflight"], true);
+        assert_eq!(pf_clean["tx_id"], tx_res.tx_id);
+        assert_eq!(pf_clean["drift_count"], 0);
+        assert_eq!(pf_clean["requires_force"], false);
+        assert_eq!(pf_clean["rewind_note"], hyper_core::wal::WAL_REWIND_NOTE);
+        assert_eq!(pf_clean["files"][0]["path"], "src/lib.rs");
+        assert_eq!(pf_clean["files"][0]["exists"], true);
+        assert_eq!(pf_clean["files"][0]["drifted"], false);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\"world\""));
+
+        // Introduce external drift and verify preflight detects it without touching the file
+        std::fs::write(&file, "pub fn greeting() -> &'static str {\n    \"drifted\"\n}\n").unwrap();
+        let pf_drift_out = handle_tx_in(
+            &wal,
+            Some(ws.to_str().unwrap()),
+            json!({ "action": "rollback", "tx_id": tx_res.tx_id, "preflight": true }),
+            Instant::now(),
+            false,
+        )
+        .unwrap();
+        let pf_drift = pf_drift_out
+            .structured_content
+            .expect("drifted preflight structuredContent");
+        assert_eq!(pf_drift["preflight"], true);
+        assert_eq!(pf_drift["drift_count"], 1);
+        assert_eq!(pf_drift["requires_force"], true);
+        assert_eq!(pf_drift["files"][0]["drifted"], true);
+        assert_eq!(pf_drift["rewind_note"], hyper_core::wal::WAL_REWIND_NOTE);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\"drifted\""));
+
+        // Restore post-tx content so normal non-force rollback proceeds cleanly
+        std::fs::write(&file, "pub fn greeting() -> &'static str {\n    \"world\"\n}\n").unwrap();
 
         // 3. hyper_app_tx_rollback
         let rb_out = handle_app_tx_rollback_in(
@@ -2662,6 +2798,7 @@ mod tests {
         assert_eq!(rb_sc["ok"], true);
         assert_eq!(rb_sc["tx_id"], tx_res.tx_id);
         assert_eq!(rb_sc["restored_files"], json!(["src/lib.rs"]));
+        assert_eq!(rb_sc["rewind_note"], hyper_core::wal::WAL_REWIND_NOTE);
         let restored_body = std::fs::read_to_string(&file).unwrap();
         assert!(restored_body.contains("\"hello\""));
 
@@ -2724,6 +2861,10 @@ mod tests {
         assert!(payload["audit"]["top_findings"].is_array());
 
         assert!(payload["recent_txs"].is_array());
+        assert!(payload["quota_alerts"].is_array());
+        assert!(payload["orchestrator_active"].is_boolean());
+        assert!(payload["radar_summary"].is_object());
+        assert!(payload["radar_summary"]["attention_items"].is_array());
 
         let text = format_cockpit_text_summary(&payload);
         assert!(text.len() <= MAX_COCKPIT_TEXT_BYTES);

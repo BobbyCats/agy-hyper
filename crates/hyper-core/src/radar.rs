@@ -4,6 +4,7 @@ use crate::namer::{
 };
 use crate::session_index::UnifiedSessionItem;
 use crate::sessions::{decode_workspace_uris, sanitize_session_title};
+use crate::sqlite_util::run_sqlite_readonly_tsv;
 use crate::transcript::parse_iso8601_epoch_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,8 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ACTIVE_CUTOFF_MS: u64 = 12 * 3_600 * 1_000;
 const UNREAD_CUTOFF_MS: u64 = 24 * 3_600 * 1_000;
@@ -21,6 +21,9 @@ const AGY_ERROR_STALL_SECS: u64 = 45;
 const AGY_SILENT_STALL_SECS: u64 = 180;
 const CODEX_SILENT_STALL_SECS: u64 = 300;
 const CODEX_ACTIVE_MAX_IDLE_SECS: u64 = 900;
+const RADAR_SQLITE_TIMEOUT_MS: u64 = 1_000;
+const RADAR_SCAN_BUDGET_MS: u64 = 1_500;
+const RADAR_MAX_TAIL_INSPECTIONS: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +117,99 @@ pub struct SessionRadarResponse {
     pub recent_items: Vec<RadarSessionItem>,
     #[serde(default)]
     pub focus_request: Option<FocusSessionRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadarAttentionItem {
+    pub session_id: String,
+    pub title: String,
+    pub client: String,
+    pub state: String,
+    pub idle_secs: u64,
+    pub alert_reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadarCompactSummary {
+    pub total: usize,
+    pub working: usize,
+    pub waiting: usize,
+    pub stalled: usize,
+    pub error: usize,
+    pub attention_items: Vec<RadarAttentionItem>,
+}
+
+fn human_radar_alert_reason(raw: &str) -> String {
+    match raw.trim() {
+        "approval_gate" => "Waiting for tool approval".to_string(),
+        "question_gate" => "Waiting for user answer".to_string(),
+        "error_stalled" => "Stalled after repeated error".to_string(),
+        "silent_stalled" => "Silent stall detected".to_string(),
+        other if !other.is_empty() => other.to_string(),
+        _ => "Needs attention".to_string(),
+    }
+}
+
+/// Distill a full `SessionRadarResponse` into the compact single-source-of-truth contract
+/// consumed by `CockpitSnapshot` (normal sessions collapse into counts; ONLY abnormal or
+/// user-gated items surface in `attention_items`).
+pub fn build_radar_compact_summary(
+    resp: &SessionRadarResponse,
+    now_ms: u64,
+) -> RadarCompactSummary {
+    let mut working = 0usize;
+    let mut waiting = 0usize;
+    let mut stalled = 0usize;
+    let mut error = 0usize;
+    let mut attention_items = Vec::new();
+
+    for it in &resp.attention_items {
+        let idle_secs = now_ms.saturating_sub(it.updated_at_ms) / 1_000;
+        match it.live_state {
+            SessionLiveState::Running => {
+                working += 1;
+            }
+            SessionLiveState::Waiting => {
+                waiting += 1;
+                attention_items.push(RadarAttentionItem {
+                    session_id: it.id.clone(),
+                    title: it.title.clone(),
+                    client: it.client.clone(),
+                    state: "waiting".to_string(),
+                    idle_secs,
+                    alert_reason: human_radar_alert_reason(&it.state_reason),
+                });
+            }
+            SessionLiveState::Stalled => {
+                let is_err = it.state_reason.to_ascii_lowercase().contains("error");
+                if is_err {
+                    error += 1;
+                } else {
+                    stalled += 1;
+                }
+                attention_items.push(RadarAttentionItem {
+                    session_id: it.id.clone(),
+                    title: it.title.clone(),
+                    client: it.client.clone(),
+                    state: if is_err { "error" } else { "stalled" }.to_string(),
+                    idle_secs,
+                    alert_reason: human_radar_alert_reason(&it.state_reason),
+                });
+            }
+            SessionLiveState::Unread | SessionLiveState::Idle => {}
+        }
+    }
+
+    attention_items.truncate(12);
+    RadarCompactSummary {
+        total: resp.attention_items.len() + resp.recent_items.len(),
+        working,
+        waiting,
+        stalled,
+        error,
+        attention_items,
+    }
 }
 
 pub fn now_epoch_ms_u64() -> u64 {
@@ -587,19 +683,11 @@ fn query_active_agy_children(db_path: &Path) -> HashMap<String, u64> {
                FROM conversation_summaries \
                WHERE coalesce(parent_conversation_id, '') != '' AND coalesce(not_fully_idle, 0) = 1 \
                GROUP BY parent_conversation_id;";
-    let Ok(out) = Command::new("sqlite3")
-        .args(["-readonly", "-cmd", ".timeout 600", "-separator", "\t"])
-        .arg(db_path)
-        .arg(sql)
-        .output()
-    else {
+    let Some(stdout) = run_sqlite_readonly_tsv(db_path, sql, RADAR_SQLITE_TIMEOUT_MS) else {
         return HashMap::new();
     };
-    if !out.status.success() {
-        return HashMap::new();
-    }
     let mut map = HashMap::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         if let Some((parent_id, ts_str)) = line.split_once('\t') {
             let pid = parent_id.trim();
             if !pid.is_empty() {
@@ -650,8 +738,10 @@ pub fn build_session_radar_with_paths(
     focus_request: Option<FocusSessionRequest>,
 ) -> SessionRadarResponse {
     let t0 = Instant::now();
+    let scan_budget = Duration::from_millis(RADAR_SCAN_BUDGET_MS);
     let now_ms = now_epoch_ms_u64();
     let mut all_candidates: Vec<RadarSessionItem> = Vec::new();
+    let mut agy_tail_inspections = 0usize;
 
     if let Some(db) = agy_db_path.filter(|p| p.is_file()) {
         let active_children = query_active_agy_children(db);
@@ -674,14 +764,8 @@ pub fn build_session_radar_with_paths(
                      AND coalesce(s.project_id, '') != 'default-cli-project' \
                      AND (s.step_count > 0 OR s.title != '' OR s.preview != '') \
                    ORDER BY s.not_fully_idle DESC, s.last_modified_time DESC LIMIT 80;";
-        if let Ok(out) = Command::new("sqlite3")
-            .args(["-readonly", "-cmd", ".timeout 700", "-separator", "\t"])
-            .arg(db)
-            .arg(sql)
-            .output()
-        {
-            if out.status.success() {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(stdout) = run_sqlite_readonly_tsv(db, sql, RADAR_SQLITE_TIMEOUT_MS) {
+            for line in stdout.lines() {
                     let cols: Vec<&str> = line.split('\t').collect();
                     if cols.len() < 9 {
                         continue;
@@ -737,13 +821,20 @@ pub fn build_session_radar_with_paths(
                         sanitize_session_title(raw_preview, &ws_basename, cid)
                     };
 
+                    let allow_tail = nfi
+                        && agy_tail_inspections < RADAR_MAX_TAIL_INSPECTIONS
+                        && t0.elapsed() < scan_budget;
+                    if allow_tail {
+                        agy_tail_inspections += 1;
+                    }
+                    let effective_brains: &[PathBuf] = if allow_tail { brain_dirs } else { &[] };
                     let (live_state, reason) = classify_agy_state(
                         cid,
                         nfi,
                         raw_hex,
                         updated_ms,
                         now_ms,
-                        brain_dirs,
+                        effective_brains,
                         annotations_dirs,
                         &active_children,
                         ledger,
@@ -763,31 +854,26 @@ pub fn build_session_radar_with_paths(
                         open_url: None,
                     });
                 }
-            }
         }
     }
 
-    if let Some(cdb) = codex_db_path.filter(|p| p.is_file()) {
-        let sql = "SELECT id, \
-                          replace(replace(coalesce(nullif(trim(name), ''), nullif(trim(title), ''), ''), char(9), ' '), char(10), ' '), \
-                          replace(coalesce(cwd, ''), char(9), ' '), \
-                          CASE WHEN coalesce(created_at_ms, 0) > 0 THEN created_at_ms ELSE coalesce(created_at, 0) * 1000 END, \
-                          CASE WHEN coalesce(updated_at_ms, 0) > 0 THEN updated_at_ms ELSE coalesce(updated_at, 0) * 1000 END, \
-                          replace(coalesce(rollout_path, ''), char(9), ' '), \
-                          replace(replace(substr(coalesce(nullif(trim(preview), ''), nullif(trim(first_user_message), ''), ''), 1, 240), char(9), ' '), char(10), ' ') \
-                   FROM threads \
-                   WHERE archived = 0 \
-                     AND attached_thread_parent_id IS NULL \
-                     AND source IN ('vscode', 'cli') \
-                   ORDER BY updated_at DESC LIMIT 60;";
-        if let Ok(out) = Command::new("sqlite3")
-            .args(["-readonly", "-cmd", ".timeout 700", "-separator", "\t"])
-            .arg(cdb)
-            .arg(sql)
-            .output()
-        {
-            if out.status.success() {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
+    let mut codex_tail_inspections = 0usize;
+    if t0.elapsed() < scan_budget {
+        if let Some(cdb) = codex_db_path.filter(|p| p.is_file()) {
+            let sql = "SELECT id, \
+                              replace(replace(coalesce(nullif(trim(name), ''), nullif(trim(title), ''), ''), char(9), ' '), char(10), ' '), \
+                              replace(coalesce(cwd, ''), char(9), ' '), \
+                              CASE WHEN coalesce(created_at_ms, 0) > 0 THEN created_at_ms ELSE coalesce(created_at, 0) * 1000 END, \
+                              CASE WHEN coalesce(updated_at_ms, 0) > 0 THEN updated_at_ms ELSE coalesce(updated_at, 0) * 1000 END, \
+                              replace(coalesce(rollout_path, ''), char(9), ' '), \
+                              replace(replace(substr(coalesce(nullif(trim(preview), ''), nullif(trim(first_user_message), ''), ''), 1, 240), char(9), ' '), char(10), ' ') \
+                       FROM threads \
+                       WHERE archived = 0 \
+                         AND attached_thread_parent_id IS NULL \
+                         AND source IN ('vscode', 'cli') \
+                       ORDER BY updated_at DESC LIMIT 60;";
+            if let Some(stdout) = run_sqlite_readonly_tsv(cdb, sql, RADAR_SQLITE_TIMEOUT_MS) {
+                for line in stdout.lines() {
                     let cols: Vec<&str> = line.split('\t').collect();
                     if cols.len() < 7 {
                         continue;
@@ -833,7 +919,10 @@ pub fn build_session_radar_with_paths(
 
                     let (mut live_state, mut reason) = if !rollout_path.is_empty()
                         && now_ms.saturating_sub(updated_ms) <= CODEX_ROLLOUT_INSPECT_WINDOW_MS
+                        && codex_tail_inspections < RADAR_MAX_TAIL_INSPECTIONS
+                        && t0.elapsed() < scan_budget
                     {
+                        codex_tail_inspections += 1;
                         classify_codex_rollout_tail(Path::new(rollout_path), now_ms)
                     } else {
                         (SessionLiveState::Idle, "recent")
@@ -1089,5 +1178,91 @@ mod tests {
             classify_codex_rollout_tail(&waiting_path, now_ms),
             (SessionLiveState::Waiting, "approval_gate")
         );
+    }
+
+    #[test]
+    fn radar_compact_summary_collapses_normal_and_surfaces_only_abnormal_items() {
+        let now_ms = 1_700_000_200_000u64;
+        let mk = |id: &str, client: &str, state: SessionLiveState, reason: &str, age_secs: u64| {
+            RadarSessionItem {
+                id: id.into(),
+                client: client.into(),
+                title: format!("Title {}", id),
+                group: "Core".into(),
+                code: "Core".into(),
+                workspace: "app".into(),
+                live_state: state,
+                state_reason: reason.into(),
+                created_at_ms: now_ms - age_secs * 1000,
+                updated_at_ms: now_ms - age_secs * 1000,
+                open_url: None,
+            }
+        };
+
+        let resp = SessionRadarResponse {
+            ok: true,
+            waiting_count: 1,
+            stalled_count: 2,
+            unread_count: 1,
+            running_count: 2,
+            sound_enabled: false,
+            ui_language: "en".into(),
+            glyph_style: "minimal".into(),
+            elapsed_ms: 1.5,
+            attention_items: vec![
+                mk("w1", "agy", SessionLiveState::Waiting, "approval_gate", 45),
+                mk("e1", "agy", SessionLiveState::Stalled, "error_stalled", 90),
+                mk("s1", "codex", SessionLiveState::Stalled, "silent_stalled", 180),
+                mk("r1", "agy", SessionLiveState::Running, "active_turn", 5),
+                mk("r2", "codex", SessionLiveState::Running, "active_turn", 8),
+                mk("u1", "agy", SessionLiveState::Unread, "unread_complete", 20),
+            ],
+            recent_items: vec![mk("i1", "agy", SessionLiveState::Idle, "recent", 600)],
+            focus_request: None,
+        };
+
+        let summary = build_radar_compact_summary(&resp, now_ms);
+        assert_eq!(summary.total, 7);
+        assert_eq!(summary.working, 2);
+        assert_eq!(summary.waiting, 1);
+        assert_eq!(summary.error, 1);
+        assert_eq!(summary.stalled, 1);
+        // Normal Running/Unread/Idle items MUST collapse out of attention_items
+        assert_eq!(summary.attention_items.len(), 3);
+        let ids: Vec<&str> = summary
+            .attention_items
+            .iter()
+            .map(|i| i.session_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["w1", "e1", "s1"]);
+        assert_eq!(summary.attention_items[0].state, "waiting");
+        assert_eq!(summary.attention_items[1].state, "error");
+        assert_eq!(summary.attention_items[2].state, "stalled");
+    }
+
+    #[test]
+    fn radar_bulkhead_degrades_cleanly_on_corrupt_sqlite_and_missing_dirs() {
+        let dir = tempdir().unwrap();
+        let corrupt_agy = dir.path().join("corrupt_agy.db");
+        let corrupt_codex = dir.path().join("corrupt_codex.sqlite");
+        fs::write(&corrupt_agy, b"not a real sqlite database at all").unwrap();
+        fs::write(&corrupt_codex, vec![0xFFu8; 256]).unwrap();
+        let missing_brain = dir.path().join("does-not-exist");
+
+        let resp = build_session_radar_with_paths(
+            6,
+            false,
+            Some(&corrupt_agy),
+            std::slice::from_ref(&missing_brain),
+            &[],
+            Some(&corrupt_codex),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(resp.ok);
+        assert!(resp.attention_items.is_empty());
+        assert!(resp.recent_items.is_empty());
     }
 }

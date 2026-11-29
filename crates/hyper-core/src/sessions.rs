@@ -1,10 +1,10 @@
+use crate::sqlite_util::run_sqlite_readonly_tsv;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -185,42 +185,14 @@ fn load_antigravity_title_index() -> HashMap<String, DbSessionMeta> {
     let sql_joined = "SELECT s.conversation_id, replace(replace(coalesce(s.title, ''), char(9), ' '), char(10), ' '), replace(coalesce(s.workspace_uris, ''), char(9), ' '), coalesce(s.nesting_depth, 0), coalesce(nullif(s.parent_conversation_id, ''), p.parent_id, ''), coalesce(s.agent_name, ''), coalesce(s.not_fully_idle, 0), coalesce(s.killed, 0) FROM conversation_summaries s LEFT JOIN conversation_parents p ON p.conversation_id = s.conversation_id ORDER BY s.last_modified_time DESC LIMIT 300;";
     let sql_fallback = "SELECT conversation_id, replace(replace(coalesce(title, ''), char(9), ' '), char(10), ' '), replace(coalesce(workspace_uris, ''), char(9), ' '), coalesce(nesting_depth, 0), coalesce(parent_conversation_id, ''), coalesce(agent_name, ''), coalesce(not_fully_idle, 0), coalesce(killed, 0) FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 300;";
 
-    let immutable_uri = format!(
-        "file:{}?immutable=1",
-        db.display().to_string().replace('?', "%3F").replace('#', "%23")
-    );
-    let run_query = |sql: &str| {
-        let ro = Command::new("sqlite3")
-            .args(["-readonly", "-cmd", ".timeout 500", "-separator", "\t"])
-            .arg(&db)
-            .arg(sql)
-            .output();
-        if let Ok(o) = ro {
-            if o.status.success() {
-                return Some(o);
-            }
-        }
-        if wal_len == 0 {
-            if let Ok(o) = Command::new("sqlite3")
-                .args(["-cmd", ".timeout 500", "-separator", "\t"])
-                .arg(&immutable_uri)
-                .arg(sql)
-                .output()
-            {
-                if o.status.success() {
-                    return Some(o);
-                }
-            }
-        }
-        None
-    };
+    let run_query = |sql: &str| -> Option<String> { run_sqlite_readonly_tsv(&db, sql, 800) };
 
-    let Some(out) = run_query(sql_joined).or_else(|| run_query(sql_fallback)) else {
+    let Some(stdout) = run_query(sql_joined).or_else(|| run_query(sql_fallback)) else {
         return HashMap::new();
     };
 
     let mut entries = HashMap::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 8 {
             continue;

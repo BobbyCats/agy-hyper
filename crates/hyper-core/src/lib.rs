@@ -15,6 +15,7 @@ pub mod search;
 pub mod session_index;
 pub mod sessions;
 pub mod share_card;
+pub mod sqlite_util;
 pub mod transcript;
 pub mod tx_edit;
 pub mod update;

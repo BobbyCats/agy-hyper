@@ -1,6 +1,6 @@
 use crate::protocol::{DaemonRequest, DaemonResponse};
 use crate::state::{
-    build_cockpit_snapshot, build_statusline_pulse, execute_rollback_unlocked,
+    build_cockpit_snapshot_with_context, build_statusline_pulse, execute_rollback_unlocked,
     lookup_prewarm_coalesced, DaemonState,
 };
 use anyhow::{Context, Result};
@@ -16,13 +16,13 @@ use hyper_core::namer::{
 };
 use hyper_core::radar::{
     build_session_radar, now_epoch_ms_u64 as radar_now_ms, FocusSessionRequest, RadarRuntimeLedger,
-    SessionLiveState,
+    SessionLiveState, SessionRadarResponse,
 };
 use hyper_core::session_index::{search_sessions, SessionSearchQuery};
 use hyper_core::sessions::discover_all_active_subagents;
 use hyper_core::transcript::inspect_transcript_tail;
 use hyper_core::usage::UsageWindow;
-use hyper_core::wal::inspect_transaction_diff;
+use hyper_core::wal::{inspect_transaction_diff, preflight_rollback_transaction};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
@@ -265,6 +265,7 @@ fn handle_line(
             );
             resp.ui_language = ui_language;
             resp.glyph_style = glyph_style;
+            radar.cache_snapshot(&resp);
             return DaemonResponse::ok(resp);
         }
         DaemonRequest::RadarAck { conversation_id } => {
@@ -370,11 +371,16 @@ fn handle_line(
             conversation_id,
             transcript_path,
         } => {
-            let (engine, config, recent_events, bench_cache, usage_cache) = match state.lock() {
-                Ok(g) => g.snapshot_parts(),
-                Err(_) => return DaemonResponse::err("daemon state lock poisoned"),
-            };
-            let snap = build_cockpit_snapshot(
+            let (engine, config, recent_events, bench_cache, usage_cache, recent_quota) =
+                match state.lock() {
+                    Ok(g) => {
+                        let (e, c, ev, bc, uc) = g.snapshot_parts();
+                        (e, c, ev, bc, uc, g.recent_reported_quota())
+                    }
+                    Err(_) => return DaemonResponse::err("daemon state lock poisoned"),
+                };
+            let cached_radar = radar.recent_snapshot(Duration::from_secs(12));
+            let snap = build_cockpit_snapshot_with_context(
                 engine,
                 config,
                 recent_events,
@@ -382,6 +388,8 @@ fn handle_line(
                 Some(&usage_cache),
                 conversation_id.as_deref(),
                 transcript_path.as_deref(),
+                cached_radar.as_ref(),
+                recent_quota,
             );
             return DaemonResponse::ok(snap);
         }
@@ -406,9 +414,15 @@ fn handle_line(
             conversation_id,
             transcript_path,
             model,
+            quota_remaining_pct,
         } => {
             let (config, bench_cache, usage_cache) = match state.lock() {
-                Ok(g) => g.statusline_parts(),
+                Ok(g) => {
+                    if let Some(pct) = quota_remaining_pct {
+                        g.record_reported_quota(pct);
+                    }
+                    g.statusline_parts()
+                }
                 Err(_) => return DaemonResponse::err("daemon state lock poisoned"),
             };
             let pulse = build_statusline_pulse(
@@ -454,7 +468,17 @@ fn handle_line(
             };
             return DaemonResponse::ok(report);
         }
-        DaemonRequest::RollbackTx { tx_id, force } => {
+        DaemonRequest::RollbackTx {
+            tx_id,
+            force,
+            preflight,
+        } => {
+            if preflight {
+                return match preflight_rollback_transaction(&HyperConfig::wal_dir(), &tx_id) {
+                    Ok(report) => DaemonResponse::ok(report),
+                    Err(e) => DaemonResponse::err(e.to_string()),
+                };
+            }
             return match execute_rollback_unlocked(&tx_id, force) {
                 Ok(res) => {
                     if let Ok(mut g) = state.lock() {
@@ -565,7 +589,7 @@ fn handle_line(
             DaemonResponse::ok(serde_json::json!({ "workspace_rev": rev }))
         }
         DaemonRequest::NotifyChange { workspace } => {
-            let rev = guard.bump_workspace_rev(&workspace);
+            let rev = guard.notify_write(&workspace);
             DaemonResponse::ok(serde_json::json!({ "workspace_rev": rev }))
         }
         DaemonRequest::RecordCheckTarget { workspace, preset } => {
@@ -1123,6 +1147,7 @@ struct RadarRuntimeState {
     ledger: RadarRuntimeLedger,
     focus_seq: u64,
     pending_focus: Option<FocusSessionRequest>,
+    last_snapshot: Option<(std::time::Instant, SessionRadarResponse)>,
 }
 
 struct RadarCoordinator {
@@ -1133,6 +1158,22 @@ impl RadarCoordinator {
     fn new() -> Self {
         Self {
             inner: Mutex::new(RadarRuntimeState::default()),
+        }
+    }
+
+    fn cache_snapshot(&self, snap: &SessionRadarResponse) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.last_snapshot = Some((std::time::Instant::now(), snap.clone()));
+        }
+    }
+
+    fn recent_snapshot(&self, max_age: Duration) -> Option<SessionRadarResponse> {
+        let g = self.inner.lock().ok()?;
+        let (ts, snap) = g.last_snapshot.as_ref()?;
+        if ts.elapsed() <= max_age {
+            Some(snap.clone())
+        } else {
+            None
         }
     }
 
@@ -1239,6 +1280,7 @@ fn run_radar_transition_tick(
     }
     let (ledger_snap, _) = radar.snapshot_runtime();
     let snap = build_session_radar(8, cfg.enable_radar_sound, Some(&ledger_snap), None);
+    radar.cache_snapshot(&snap);
     let now_ms = radar_now_ms();
 
     let mut pending_alerts: Vec<(&'static str, String, String)> = Vec::new();

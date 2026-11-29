@@ -10,6 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_POST_BLOB_BYTES: usize = 2 * 1024 * 1024;
+pub const WAL_REWIND_NOTE: &str =
+    "AGY Hyper WAL rewinds workspace files only; pair with AGY Chat-Only Rewind to rewind conversation separately.";
+
+fn default_rewind_note() -> String {
+    WAL_REWIND_NOTE.to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WalFileRecord {
@@ -49,6 +55,8 @@ pub struct TxDiffPayload {
     pub source: String,
     pub rolled_back: bool,
     pub files: Vec<TxFileDiff>,
+    #[serde(default = "default_rewind_note")]
+    pub rewind_note: String,
 }
 
 fn default_tx_source() -> String {
@@ -80,9 +88,30 @@ pub struct WriteCollisionAlert {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackResult {
     pub tx_id: String,
+    #[serde(default)]
+    pub workspace_root: String,
     pub restored_files: Vec<String>,
     pub removed_created_files: Vec<String>,
     pub skipped_or_conflicts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackPreflightFile {
+    pub path: String,
+    pub exists: bool,
+    pub current_etag: Option<String>,
+    pub expected_post_etag: String,
+    pub drifted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackPreflightReport {
+    pub preflight: bool,
+    pub tx_id: String,
+    pub files: Vec<RollbackPreflightFile>,
+    pub drift_count: usize,
+    pub requires_force: bool,
+    pub rewind_note: String,
 }
 
 pub fn blake3_etag(bytes: &[u8]) -> String {
@@ -202,6 +231,57 @@ pub(crate) fn prune_old_wal(wal_root: &Path, max_entries: usize) {
     }
 }
 
+/// Read-only rollback danger-valve pre-flight check: inspects current disk ETags against
+/// each file's recorded `etag_after` without acquiring write locks or mutating any files.
+pub fn preflight_rollback_transaction(
+    wal_root: &Path,
+    tx_id: &str,
+) -> Result<RollbackPreflightReport> {
+    let Some(clean_id) = sanitize_id(tx_id) else {
+        return Err(anyhow!("invalid tx_id '{}'", tx_id));
+    };
+    if !clean_id.starts_with("tx_") {
+        return Err(anyhow!("invalid tx_id '{}'", tx_id));
+    }
+    let tx_dir = wal_root.join(clean_id);
+    let manifest_path = tx_dir.join("manifest.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("transaction '{}' not found in WAL", clean_id))?;
+    let manifest: WalManifest = serde_json::from_str(&raw)?;
+
+    let mut files = Vec::with_capacity(manifest.files.len());
+    let mut drift_count = 0usize;
+    for rec in &manifest.files {
+        let target = PathBuf::from(&rec.abs_path);
+        let exists = target.exists();
+        let current_etag = if exists {
+            file_etag(&target).ok()
+        } else {
+            None
+        };
+        let drifted = current_etag.as_deref() != Some(rec.etag_after.as_str());
+        if drifted {
+            drift_count += 1;
+        }
+        files.push(RollbackPreflightFile {
+            path: rec.rel_path.clone(),
+            exists,
+            current_etag,
+            expected_post_etag: rec.etag_after.clone(),
+            drifted,
+        });
+    }
+
+    Ok(RollbackPreflightReport {
+        preflight: true,
+        tx_id: manifest.tx_id,
+        files,
+        drift_count,
+        requires_force: drift_count > 0,
+        rewind_note: WAL_REWIND_NOTE.to_string(),
+    })
+}
+
 pub fn rollback_transaction(
     wal_root: &Path,
     tx_id: &str,
@@ -267,6 +347,7 @@ fn rollback_transaction_locked(
 
     Ok(RollbackResult {
         tx_id: tx_id.to_string(),
+        workspace_root: manifest.workspace_root,
         restored_files,
         removed_created_files,
         skipped_or_conflicts,
@@ -426,6 +507,7 @@ pub fn inspect_transaction_diff(
         source: manifest.source,
         rolled_back: manifest.rolled_back,
         files,
+        rewind_note: WAL_REWIND_NOTE.to_string(),
     })
 }
 
@@ -620,5 +702,74 @@ mod tests {
         assert_eq!(alerts_race[0].kind, "same_file_race");
         assert_eq!(alerts_race[0].writer_count, 2);
         assert_eq!(alerts_race[0].rel_paths, vec!["src/state.rs"]);
+    }
+
+    #[test]
+    fn preflight_rollback_detects_drift_without_mutating_files() {
+        let wal = tempdir().unwrap();
+        let ws = tempdir().unwrap();
+        let live = ws.path().join("lib.rs");
+        fs::write(&live, "pub const V: u32 = 2;\n").unwrap();
+        let after_etag = file_etag(&live).unwrap();
+
+        let tx_id = "tx_1700000000001_preflight";
+        let tx_dir = wal.path().join(tx_id);
+        fs::create_dir_all(&tx_dir).unwrap();
+        fs::write(tx_dir.join("pre_0.blob"), "pub const V: u32 = 1;\n").unwrap();
+        let manifest = WalManifest {
+            tx_id: tx_id.to_string(),
+            timestamp_ms: 1700000000001,
+            workspace_root: ws.path().display().to_string(),
+            rolled_back: false,
+            source: "hyper_edit".into(),
+            writer_id: None,
+            files: vec![WalFileRecord {
+                abs_path: live.display().to_string(),
+                rel_path: "lib.rs".into(),
+                existed_before: true,
+                etag_before: Some("before".into()),
+                etag_after: after_etag.clone(),
+                backup_blob: Some("pre_0.blob".into()),
+                post_blob: None,
+                lines_added: 1,
+                lines_removed: 1,
+                mode_before: None,
+            }],
+        };
+        fs::write(
+            tx_dir.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // 1. Clean pre-flight reports zero drift and does not mutate file.
+        let clean = preflight_rollback_transaction(wal.path(), tx_id).unwrap();
+        assert!(clean.preflight);
+        assert_eq!(clean.tx_id, tx_id);
+        assert_eq!(clean.drift_count, 0);
+        assert!(!clean.requires_force);
+        assert_eq!(clean.rewind_note, WAL_REWIND_NOTE);
+        assert_eq!(clean.files.len(), 1);
+        assert!(clean.files[0].exists);
+        assert!(!clean.files[0].drifted);
+        assert_eq!(clean.files[0].current_etag.as_deref(), Some(after_etag.as_str()));
+        assert_eq!(clean.files[0].expected_post_etag, after_etag);
+        assert_eq!(fs::read_to_string(&live).unwrap(), "pub const V: u32 = 2;\n");
+
+        // 2. External modification causes drift; pre-flight flags requires_force without mutating live file.
+        fs::write(&live, "pub const V: u32 = 3; // external edit\n").unwrap();
+        let drifted = preflight_rollback_transaction(wal.path(), tx_id).unwrap();
+        assert!(drifted.preflight);
+        assert_eq!(drifted.drift_count, 1);
+        assert!(drifted.requires_force);
+        assert!(drifted.files[0].drifted);
+        assert_ne!(
+            drifted.files[0].current_etag.as_deref(),
+            Some(after_etag.as_str())
+        );
+        assert_eq!(
+            fs::read_to_string(&live).unwrap(),
+            "pub const V: u32 = 3; // external edit\n"
+        );
     }
 }

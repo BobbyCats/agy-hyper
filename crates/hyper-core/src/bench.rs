@@ -1,6 +1,9 @@
 use crate::json_util::unquote_json_string;
 use crate::transcript::{classify_transport_error, parse_iso8601_epoch_ms, TransportErrorKind};
-use crate::usage::{model_ttl_family, normalize_model_key, TokenBucket, UNATTRIBUTED_MODEL};
+use crate::usage::{
+    is_orchestrator_model, is_orchestrator_transition, model_ttl_family, normalize_model_key,
+    TokenBucket, UNATTRIBUTED_MODEL,
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -104,6 +107,8 @@ pub struct ModelSwitchEvent {
     pub from_raw_model: String,
     pub to_raw_model: String,
     pub same_family: bool,
+    #[serde(default)]
+    pub is_orchestrator_transition: bool,
     pub prev_cache_hit_ratio: f64,
     pub post_cache_hit_ratio: f64,
     pub cache_drop_ratio: f64,
@@ -118,6 +123,8 @@ pub struct SessionSplitStats {
     pub distinct_models: Vec<String>,
     pub model_switch_count: usize,
     pub cross_family_switch_count: usize,
+    pub orchestrator_transition_count: usize,
+    pub orchestrator_active: bool,
     pub switch_uncached_input_tokens: u64,
     pub avg_switch_pre_hit_ratio: f64,
     pub avg_switch_post_hit_ratio: f64,
@@ -544,6 +551,9 @@ pub fn analyze_transcript(path: &Path) -> Result<SessionBenchmark> {
             }
             let mut is_switch_turn = false;
             if planner.model != UNATTRIBUTED_MODEL {
+                if is_orchestrator_model(Some(&planner.model)) {
+                    split_stats.orchestrator_active = true;
+                }
                 if !split_stats
                     .distinct_models
                     .iter()
@@ -557,6 +567,11 @@ pub fn analyze_transcript(path: &Path) -> Result<SessionBenchmark> {
                         let from_fam = model_ttl_family(Some(pm));
                         let to_fam = model_ttl_family(Some(&planner.model));
                         let same_family = from_fam == to_fam;
+                        let is_orch_tx = is_orchestrator_transition(pm, &planner.model);
+                        if is_orch_tx {
+                            split_stats.orchestrator_transition_count += 1;
+                            split_stats.orchestrator_active = true;
+                        }
                         let prev_hit = prev_hit_ratio.unwrap_or(0.0);
                         let drop = (prev_hit - cur_hit).max(0.0);
                         split_stats.model_switch_count += 1;
@@ -573,6 +588,7 @@ pub fn analyze_transcript(path: &Path) -> Result<SessionBenchmark> {
                             from_raw_model: pm.clone(),
                             to_raw_model: planner.model.clone(),
                             same_family,
+                            is_orchestrator_transition: is_orch_tx,
                             prev_cache_hit_ratio: round4(prev_hit),
                             post_cache_hit_ratio: round4(cur_hit),
                             cache_drop_ratio: round4(drop),

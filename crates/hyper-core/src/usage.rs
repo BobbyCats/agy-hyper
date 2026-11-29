@@ -62,6 +62,15 @@ pub fn model_ttl_family(raw: Option<&str>) -> String {
     if lower.is_empty() || lower == UNATTRIBUTED_MODEL {
         return UNATTRIBUTED_MODEL.to_string();
     }
+    if lower.contains("orchestrator") {
+        if lower.contains("argon") {
+            return "gemini-pro-orchestrator-argon".to_string();
+        }
+        if lower.contains("neon") {
+            return "gemini-pro-orchestrator-neon".to_string();
+        }
+        return "gemini-pro-orchestrator".to_string();
+    }
     if lower.contains("neon") {
         return "gemini-4-neon".to_string();
     }
@@ -91,6 +100,46 @@ pub fn model_ttl_family(raw: Option<&str>) -> String {
         }
     }
     lower
+}
+
+/// Returns true when the model ID explicitly identifies an Antigravity Orchestrator tier
+/// (e.g. `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`, `gemini-pro-orchestrator-neon`).
+pub fn is_orchestrator_model(raw: Option<&str>) -> bool {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|m| m.contains("orchestrator"))
+}
+
+/// Returns true when a model belongs to a planner tier paired with Hydrogen executors in Orchestrator runs.
+pub fn is_orchestrator_planner_model(raw: Option<&str>) -> bool {
+    let fam = model_ttl_family(raw);
+    matches!(
+        fam.as_str(),
+        "gemini-pro-orchestrator"
+            | "gemini-pro-orchestrator-argon"
+            | "gemini-pro-orchestrator-neon"
+            | "gemini-4-neon"
+            | "gemini-4-carbon"
+            | "gemini-4-argon"
+    )
+}
+
+/// Returns true when a model belongs to the lightweight Hydrogen executor tier.
+pub fn is_orchestrator_executor_model(raw: Option<&str>) -> bool {
+    model_ttl_family(raw) == "gemini-4-hydrogen"
+}
+
+/// Distinguishes intentional Antigravity Orchestrator handoffs (`gemini-pro-orchestrator*` or
+/// paired Neon/Carbon/Argon planner <-> Hydrogen executor transitions) from accidental mid-session
+/// cross-family model switches that cause avoidable split-cache drops.
+pub fn is_orchestrator_transition(from_model: &str, to_model: &str) -> bool {
+    if is_orchestrator_model(Some(from_model)) || is_orchestrator_model(Some(to_model)) {
+        return true;
+    }
+    let from_is_planner = is_orchestrator_planner_model(Some(from_model));
+    let to_is_planner = is_orchestrator_planner_model(Some(to_model));
+    let from_is_exec = is_orchestrator_executor_model(Some(from_model));
+    let to_is_exec = is_orchestrator_executor_model(Some(to_model));
+    (from_is_planner && to_is_exec) || (from_is_exec && to_is_planner)
 }
 
 fn ttl_bucket_index(gap_secs: u64) -> usize {
@@ -384,6 +433,31 @@ fn valid_rate(r: ModelPriceRate) -> Option<ModelPriceRate> {
 }
 
 fn builtin_model_rate(lower: &str) -> Option<ModelPriceRate> {
+    // Explicit canonical Antigravity v1.5.17+ / Gemini 4 & Orchestrator model table entries.
+    match lower {
+        "gemini-4-hydrogen-low" => {
+            return Some(ModelPriceRate {
+                input_per_m: 0.15,
+                cache_read_per_m: 0.015,
+                output_per_m: 0.6,
+            });
+        }
+        "gemini-4-argon-medium" | "gemini-pro-orchestrator-argon" => {
+            return Some(ModelPriceRate {
+                input_per_m: 0.5,
+                cache_read_per_m: 0.05,
+                output_per_m: 3.0,
+            });
+        }
+        "gemini-pro-orchestrator" | "gemini-pro-orchestrator-neon" => {
+            return Some(ModelPriceRate {
+                input_per_m: 2.0,
+                cache_read_per_m: 0.2,
+                output_per_m: 12.0,
+            });
+        }
+        _ => {}
+    }
     if lower.contains("claude-opus") {
         let legacy_opus = lower.contains("opus-3")
             || lower.contains("opus-4-0")
@@ -1322,5 +1396,74 @@ mod tests {
         let fallback = ledger.estimate_model_ttl(Some("claude-sonnet-4"), 240);
         assert_eq!(fallback.source, "default");
         assert_eq!(fallback.effective_ttl_secs, 240);
+    }
+
+    #[test]
+    fn model_table_and_orchestrator_classification_cover_v1517_models() {
+        let cfg = HyperConfig::default();
+        for model in [
+            "gemini-4-hydrogen-low",
+            "gemini-4-argon-medium",
+            "gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-argon",
+            "gemini-pro-orchestrator-neon",
+        ] {
+            let rate = resolve_model_rate(model, &cfg)
+                .unwrap_or_else(|| panic!("missing builtin pricing rate for {}", model));
+            assert!(rate.input_per_m > 0.0);
+            assert!(rate.output_per_m > 0.0);
+        }
+
+        assert_eq!(
+            model_ttl_family(Some("gemini-4-hydrogen-low")),
+            "gemini-4-hydrogen"
+        );
+        assert_eq!(
+            model_ttl_family(Some("gemini-4-argon-medium")),
+            "gemini-4-argon"
+        );
+        assert_eq!(
+            model_ttl_family(Some("gemini-pro-orchestrator")),
+            "gemini-pro-orchestrator"
+        );
+        assert_eq!(
+            model_ttl_family(Some("gemini-pro-orchestrator-argon")),
+            "gemini-pro-orchestrator-argon"
+        );
+        assert_eq!(
+            model_ttl_family(Some("gemini-pro-orchestrator-neon")),
+            "gemini-pro-orchestrator-neon"
+        );
+
+        assert!(is_orchestrator_model(Some("gemini-pro-orchestrator-neon")));
+        assert!(!is_orchestrator_model(Some("gemini-4-neon-xhigh")));
+
+        // Intentional Orchestrator pairs (Neon/Carbon/Argon <-> Hydrogen)
+        assert!(is_orchestrator_transition(
+            "gemini-4-neon-xhigh",
+            "gemini-4-hydrogen-low"
+        ));
+        assert!(is_orchestrator_transition(
+            "gemini-4-argon-medium",
+            "gemini-4-hydrogen-tiered-high"
+        ));
+        assert!(is_orchestrator_transition(
+            "gemini-4-hydrogen-low",
+            "gemini-4-carbon-medium"
+        ));
+        assert!(is_orchestrator_transition(
+            "gemini-pro-orchestrator-argon",
+            "gemini-4-hydrogen-low"
+        ));
+
+        // Accidental cross-family planner switch MUST NOT be treated as Orchestrator
+        assert!(!is_orchestrator_transition(
+            "gemini-4-neon-xhigh",
+            "gemini-4-carbon-medium"
+        ));
+        assert!(!is_orchestrator_transition(
+            "gemini-4-neon-xhigh",
+            "claude-sonnet-4"
+        ));
     }
 }

@@ -1,5 +1,9 @@
 use crate::config::{sanitize_id, truncate_utf8_bytes, HyperConfig};
 use crate::sessions::{decode_workspace_uris, is_subagent_conversation, percent_decode_utf8};
+use crate::sqlite_util::{
+    run_command_bounded_result, run_sqlite_readonly_tsv, run_sqlite_write_bounded,
+    BoundedExecError,
+};
 use crate::transcript::resolve_transcript_path;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -9,9 +13,15 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_LS_RESP_BYTES: usize = 4 * 1024 * 1024;
+const MAX_NAMER_TRANSCRIPT_LINES: usize = 4_000;
+const MAX_NAMER_TRANSCRIPT_BYTES: usize = 4 * 1024 * 1024;
+const NAMER_SQLITE_TIMEOUT_MS: u64 = 900;
+const NAMER_CLI_WALL_TIMEOUT_SECS: u64 = 24;
 
 pub const ALLOWED_TITLE_EMOJIS: &[&str] = &["🎬", "🧩", "🔎", "📝", "📊", "🎨", "⚙️", "💬"];
 
@@ -417,7 +427,7 @@ pub fn discover_local_ls() -> Option<LsEndpoint> {
 pub fn discover_local_ls_in(daemon_dir: &Path) -> Option<LsEndpoint> {
     let entries = fs::read_dir(daemon_dir).ok()?;
     let mut candidates: Vec<(SystemTime, LsEndpoint)> = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(128) {
         let p = entry.path();
         let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -493,6 +503,7 @@ pub fn post_connect_json(
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
         .with_context(|| format!("connect local LS 127.0.0.1:{}", ep.http_port))?;
     let rw_timeout = Duration::from_millis(timeout_ms.clamp(100, 10_000));
+    let deadline = Instant::now() + rw_timeout;
     stream.set_read_timeout(Some(rw_timeout))?;
     stream.set_write_timeout(Some(rw_timeout))?;
 
@@ -519,6 +530,9 @@ pub fn post_connect_json(
     let hdr_end = loop {
         if let Some(pos) = resp_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
+        }
+        if Instant::now() >= deadline {
+            return Err(anyhow!("ConversationService/{} header read timed out", method));
         }
         let n = stream.read(&mut chunk_buf)?;
         if n == 0 {
@@ -558,7 +572,17 @@ pub fn post_connect_json(
 
     let body_start = hdr_end + 4;
     let decoded_body = if let Some(cl) = content_len {
+        if cl > MAX_LS_RESP_BYTES {
+            return Err(anyhow!(
+                "oversized HTTP body ({}B) from ConversationService/{}",
+                cl,
+                method
+            ));
+        }
         while resp_bytes.len() < body_start + cl {
+            if Instant::now() >= deadline {
+                return Err(anyhow!("ConversationService/{} body read timed out", method));
+            }
             let n = stream.read(&mut chunk_buf)?;
             if n == 0 {
                 break;
@@ -569,6 +593,12 @@ pub fn post_connect_json(
         resp_bytes[body_start..end].to_vec()
     } else if is_chunked {
         while !resp_bytes[body_start..].ends_with(b"0\r\n\r\n") {
+            if Instant::now() >= deadline || resp_bytes.len() > MAX_LS_RESP_BYTES {
+                return Err(anyhow!(
+                    "ConversationService/{} chunked body exceeded deadline/limit",
+                    method
+                ));
+            }
             let n = stream.read(&mut chunk_buf)?;
             if n == 0 {
                 break;
@@ -577,7 +607,16 @@ pub fn post_connect_json(
         }
         decode_chunked_body(&resp_bytes[body_start..])
     } else {
-        stream.read_to_end(&mut resp_bytes)?;
+        while resp_bytes.len() < MAX_LS_RESP_BYTES {
+            if Instant::now() >= deadline {
+                return Err(anyhow!("ConversationService/{} stream read timed out", method));
+            }
+            let n = stream.read(&mut chunk_buf)?;
+            if n == 0 {
+                break;
+            }
+            resp_bytes.extend_from_slice(&chunk_buf[..n]);
+        }
         resp_bytes[body_start..].to_vec()
     };
 
@@ -948,7 +987,16 @@ pub fn extract_namer_turns(transcript_path: &Path) -> ExtractedTranscript {
         }
     };
 
-    for raw_line in BufReader::new(file).lines().map_while(Result::ok) {
+    let mut bytes_read = 0usize;
+    for raw_line in BufReader::new(file)
+        .lines()
+        .take(MAX_NAMER_TRANSCRIPT_LINES)
+        .map_while(Result::ok)
+    {
+        bytes_read = bytes_read.saturating_add(raw_line.len());
+        if bytes_read > MAX_NAMER_TRANSCRIPT_BYTES {
+            break;
+        }
         let trimmed = raw_line.trim();
         if !trimmed.starts_with('{') {
             continue;
@@ -1233,21 +1281,13 @@ pub fn load_active_agy_titles_from_db(
     exclude_id: &str,
 ) -> (HashSet<String>, Vec<String>) {
     let sql = "SELECT conversation_id, replace(replace(coalesce(title, ''), char(9), ' '), char(10), ' '), replace(coalesce(workspace_uris, ''), char(9), ' ') FROM conversation_summaries WHERE nesting_depth = 0 AND coalesce(parent_conversation_id, '') = '' AND coalesce(agent_name, '') = '' AND coalesce(killed, 0) = 0 ORDER BY last_modified_time DESC LIMIT 250;";
-    let Ok(out) = Command::new("sqlite3")
-        .args(["-readonly", "-cmd", ".timeout 500", "-separator", "\t"])
-        .arg(db_path)
-        .arg(sql)
-        .output()
-    else {
+    let Some(stdout) = run_sqlite_readonly_tsv(db_path, sql, NAMER_SQLITE_TIMEOUT_MS) else {
         return (HashSet::new(), Vec::new());
     };
-    if !out.status.success() {
-        return (HashSet::new(), Vec::new());
-    }
 
     let mut titles = HashSet::new();
     let mut target_workspaces = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 3 {
             continue;
@@ -1609,9 +1649,6 @@ fn invoke_agy_namer_cli(model: &str, prompt: &str) -> Result<(String, String)> {
             "--print-timeout",
             "18s",
         ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .env("HOME", &tmp_dir)
         .env("AGY_HYPER_NAMER_WORKER", "1")
         .env("AGY_HYPER_NO_UPDATE_CHECK", "1");
@@ -1625,10 +1662,20 @@ fn invoke_agy_namer_cli(model: &str, prompt: &str) -> Result<(String, String)> {
         }
     }
 
-    let out = cmd
-        .output()
-        .with_context(|| format!("spawn {} -p", agy_bin.display()))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let raw_stdout = run_command_bounded_result(
+        &mut cmd,
+        Duration::from_secs(NAMER_CLI_WALL_TIMEOUT_SECS),
+        512 * 1024,
+    )
+    .map_err(|e| match e {
+        BoundedExecError::NotFound => anyhow!("{} binary not found", agy_bin.display()),
+        BoundedExecError::TimedOut => {
+            anyhow!("{} -p exceeded {}s hard wall timeout", agy_bin.display(), NAMER_CLI_WALL_TIMEOUT_SECS)
+        }
+        BoundedExecError::NonZeroExit => anyhow!("{} -p exited non-zero", agy_bin.display()),
+        BoundedExecError::SpawnFailed => anyhow!("failed to spawn {} -p", agy_bin.display()),
+    })?;
+    let stdout = String::from_utf8_lossy(&raw_stdout);
     let envelope = extract_first_json_object(&stdout)
         .ok_or_else(|| anyhow!("namer CLI returned non-JSON output"))?;
 
@@ -1690,16 +1737,7 @@ fn snapshot_db_timestamps(db_path: &Path, cid: &str) -> Option<(String, String)>
         "SELECT coalesce(last_modified_time, ''), coalesce(last_user_input_time, '') FROM conversation_summaries WHERE conversation_id = '{}' LIMIT 1;",
         cid
     );
-    let out = Command::new("sqlite3")
-        .args(["-readonly", "-cmd", ".timeout 400", "-separator", "\t"])
-        .arg(db_path)
-        .arg(&sql)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = run_sqlite_readonly_tsv(db_path, &sql, NAMER_SQLITE_TIMEOUT_MS)?;
     let line = text.lines().next()?;
     let (m, u) = line.split_once('\t')?;
     if m.trim().is_empty() {
@@ -1724,11 +1762,7 @@ fn restore_db_timestamps_if_drifted(db_path: &Path, cid: &str, snap: &(String, S
         "UPDATE conversation_summaries SET last_modified_time = '{}', last_user_input_time = '{}' WHERE conversation_id = '{}';",
         esc_m, esc_u, cid
     );
-    let _ = Command::new("sqlite3")
-        .args(["-cmd", ".timeout 800"])
-        .arg(db_path)
-        .arg(&sql)
-        .output();
+    let _ = run_sqlite_write_bounded(db_path, &sql, 1_000);
 }
 
 /// Fast `<1ms` read-only scan of recent top-level Antigravity conversations whose current title
@@ -1743,21 +1777,13 @@ pub fn discover_unmanaged_recent_agy_sessions(limit: usize) -> Vec<(String, Vec<
         "SELECT conversation_id, replace(replace(coalesce(title, ''), char(9), ' '), char(10), ' '), replace(coalesce(workspace_uris, ''), char(9), ' '), coalesce(step_count, 0) FROM conversation_summaries WHERE nesting_depth = 0 AND coalesce(parent_conversation_id, '') = '' AND coalesce(agent_name, '') = '' AND coalesce(killed, 0) = 0 AND coalesce(project_id, '') != 'default-cli-project' ORDER BY last_modified_time DESC LIMIT {};",
         cap * 3
     );
-    let Ok(out) = Command::new("sqlite3")
-        .args(["-readonly", "-cmd", ".timeout 500", "-separator", "\t"])
-        .arg(&db_path)
-        .arg(&sql)
-        .output()
-    else {
+    let Some(stdout) = run_sqlite_readonly_tsv(&db_path, &sql, NAMER_SQLITE_TIMEOUT_MS) else {
         return Vec::new();
     };
-    if !out.status.success() {
-        return Vec::new();
-    }
 
     let titles_dir = HyperConfig::session_titles_dir();
     let mut results = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         if results.len() >= cap {
             break;
         }
@@ -2377,5 +2403,21 @@ mod tests {
         assert!(title.contains("系统·"));
         assert!(!title.contains("https://"));
         assert!(!title.contains("/x-twitter-api"));
+    }
+
+    #[test]
+    fn namer_bulkhead_degrades_cleanly_on_corrupt_db_and_missing_transcript() {
+        let dir = tempdir().unwrap();
+        let corrupt_db = dir.path().join("corrupt_summaries.db");
+        fs::write(&corrupt_db, b"not-sqlite-data").unwrap();
+        assert!(snapshot_db_timestamps(&corrupt_db, "11111111-2222-3333-4444-555555555555").is_none());
+
+        let missing_transcript = dir.path().join("missing.jsonl");
+        let extracted = extract_namer_turns(&missing_transcript);
+        assert!(extracted.turns.is_empty());
+        assert!(!extracted.is_delegated_subagent);
+
+        let missing_dir = dir.path().join("no-discovery-dir");
+        assert!(discover_local_ls_in(&missing_dir).is_none());
     }
 }

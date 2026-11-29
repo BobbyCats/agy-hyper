@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 pub use crate::native_capture::{record_native_post_edit, record_native_post_edit_with_writer};
 pub use crate::wal::{
     blake3_etag, default_wal_root, detect_write_collisions, file_etag, inspect_transaction_diff,
-    list_transactions, rollback_transaction, RollbackResult, TxDiffPayload, TxFileDiff,
-    WalFileRecord as WalRecord, WalManifest as TxWalManifest, WriteCollisionAlert,
+    list_transactions, preflight_rollback_transaction, rollback_transaction,
+    RollbackPreflightFile, RollbackPreflightReport, RollbackResult, TxDiffPayload, TxFileDiff,
+    WalFileRecord as WalRecord, WalManifest as TxWalManifest, WriteCollisionAlert, WAL_REWIND_NOTE,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

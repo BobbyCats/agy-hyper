@@ -4,6 +4,7 @@ use crate::namer::{
 };
 use crate::radar::{enrich_unified_sessions_live_state, SessionLiveState};
 use crate::sessions::{decode_workspace_uris, sanitize_session_title};
+use crate::sqlite_util::run_sqlite_readonly_tsv;
 use crate::transcript::parse_iso8601_epoch_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,9 +12,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const SESSION_INDEX_SQLITE_TIMEOUT_MS: u64 = 1_200;
+const MAX_FALLBACK_TRANSCRIPT_SCAN: usize = 300;
+const FALLBACK_SCAN_BUDGET_MS: u64 = 800;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSearchQuery {
@@ -581,45 +585,7 @@ pub fn search_sessions(req: &SessionSearchQuery) -> SessionSearchResponse {
 }
 
 fn run_sqlite_tsv(db_path: &Path, sql: &str) -> Option<String> {
-    match Command::new("sqlite3")
-        .args(["-readonly", "-cmd", ".timeout 800", "-separator", "\t"])
-        .arg(db_path)
-        .arg(sql)
-        .output()
-    {
-        Ok(out) if out.status.success() => {
-            return Some(String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-        Ok(_) => return None,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
-    }
-
-    // Fallback for hosts (such as Windows) without the `sqlite3` CLI in PATH.
-    let py_script = concat!(
-        "import sqlite3, sys\n",
-        "sys.stdout.reconfigure(encoding='utf-8')\n",
-        "con = sqlite3.connect(sys.argv[1], timeout=0.8)\n",
-        "cur = con.execute(sys.argv[2])\n",
-        "for row in cur:\n",
-        "    print('\\t'.join('' if v is None else str(v) for v in row))\n",
-        "con.close()\n"
-    );
-    for bin in ["python3", "python"] {
-        if let Ok(out) = Command::new(bin)
-            .env("PYTHONUTF8", "1")
-            .arg("-c")
-            .arg(py_script)
-            .arg(db_path)
-            .arg(sql)
-            .output()
-        {
-            if out.status.success() {
-                return Some(String::from_utf8_lossy(&out.stdout).into_owned());
-            }
-        }
-    }
-    None
+    run_sqlite_readonly_tsv(db_path, sql, SESSION_INDEX_SQLITE_TIMEOUT_MS)
 }
 
 fn query_agy_sqlite(
@@ -810,12 +776,22 @@ fn scan_agy_transcripts_fallback(
     max_age_ms: Option<u64>,
 ) -> Vec<UnifiedSessionItem> {
     let now_ms = now_epoch_ms_u64();
+    let started = Instant::now();
+    let budget = Duration::from_millis(FALLBACK_SCAN_BUDGET_MS);
+    let mut scanned = 0usize;
     let mut items = Vec::new();
     for bdir in brain_dirs {
+        if scanned >= MAX_FALLBACK_TRANSCRIPT_SCAN || started.elapsed() >= budget {
+            break;
+        }
         let Ok(entries) = fs::read_dir(bdir) else {
             continue;
         };
         for ent in entries.flatten() {
+            if scanned >= MAX_FALLBACK_TRANSCRIPT_SCAN || started.elapsed() >= budget {
+                break;
+            }
+            scanned += 1;
             let conv_dir = ent.path();
             let Some(cid) = conv_dir.file_name().and_then(|s| s.to_str()) else {
                 continue;
@@ -1067,6 +1043,7 @@ fn query_codex_sqlite(
 mod tests {
     use super::*;
     use crate::namer::SessionRegistryRule;
+    use std::process::Command;
     use tempfile::tempdir;
 
     fn seed_sqlite_for_test(db_path: &Path, ddl: &str) {
@@ -1258,5 +1235,31 @@ mod tests {
         assert_eq!(q_billing.agy_matches, 1);
         assert_eq!(q_billing.sessions[0].group, "Core Platform");
         assert_eq!(q_billing.sessions[0].tag.as_deref(), Some("biz:core"));
+    }
+
+    #[test]
+    fn session_index_bulkhead_degrades_cleanly_on_corrupt_dbs_and_missing_dirs() {
+        let dir = tempdir().unwrap();
+        let corrupt_agy = dir.path().join("corrupt_agy.db");
+        let corrupt_codex = dir.path().join("corrupt_codex.sqlite");
+        fs::write(&corrupt_agy, b"corrupt-header-bytes").unwrap();
+        fs::write(&corrupt_codex, b"").unwrap();
+        let missing_brain = dir.path().join("missing-brain");
+
+        let resp = search_sessions_with_paths(
+            &SessionSearchQuery {
+                query: "anything".into(),
+                client: "all".into(),
+                ..Default::default()
+            },
+            Some(&corrupt_agy),
+            std::slice::from_ref(&missing_brain),
+            Some(&corrupt_codex),
+            None,
+            None,
+        );
+        assert!(resp.ok);
+        assert_eq!(resp.total_matches, 0);
+        assert!(resp.sessions.is_empty());
     }
 }

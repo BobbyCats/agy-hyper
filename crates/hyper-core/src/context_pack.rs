@@ -216,6 +216,36 @@ impl AstOutlineCache {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Strict DELETE-on-write invalidation for a single absolute path.
+    pub fn invalidate_path(&mut self, abs_path: &Path) -> bool {
+        let mut removed = self.entries.remove(abs_path).is_some();
+        if let Ok(canon) = fs::canonicalize(abs_path) {
+            if canon != abs_path {
+                removed |= self.entries.remove(&canon).is_some();
+            }
+        }
+        removed
+    }
+
+    /// Strict DELETE-on-write invalidation for all cached AST outlines under `workspace_root`.
+    pub fn invalidate_workspace(&mut self, workspace_root: &Path) -> usize {
+        let canon = fs::canonicalize(workspace_root).ok();
+        let before = self.entries.len();
+        self.entries.retain(|path, _| {
+            let under_raw = path.starts_with(workspace_root);
+            let under_canon = canon
+                .as_deref()
+                .is_some_and(|c| path.starts_with(c));
+            !(under_raw || under_canon)
+        });
+        before.saturating_sub(self.entries.len())
+    }
+
+    /// Clear all cached AST entries (fallback when a write/rollback lacks a workspace root).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 type FileScoreEntry = (i32, Vec<String>, Vec<String>, Vec<usize>);

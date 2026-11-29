@@ -26,7 +26,10 @@ use hyper_core::usage::{
     default_brain_dirs, now_epoch_ms, ModelTtlEstimate, UsageLedger, UsageWindow,
     UsageWindowReport,
 };
-use hyper_core::wal::{inspect_transaction_diff, list_transactions, rollback_transaction};
+use hyper_core::wal::{
+    inspect_transaction_diff, list_transactions, preflight_rollback_transaction,
+    rollback_transaction,
+};
 use hyper_daemon::client::{ensure_and_send, send_request, spawn_daemon_detached};
 use hyper_daemon::protocol::{DaemonRequest, DaemonResponse, EngineStatus};
 use hyper_daemon::server::{run_daemon_server, socket_path};
@@ -310,6 +313,8 @@ enum TxAction {
         tx_id: String,
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        preflight: bool,
     },
 }
 
@@ -1676,8 +1681,22 @@ fn handle_tx(action: TxAction) -> Result<()> {
             }
             Ok(())
         }
-        TxAction::Rollback { tx_id, force } => {
+        TxAction::Rollback {
+            tx_id,
+            force,
+            preflight,
+        } => {
+            if preflight {
+                let pf = preflight_rollback_transaction(&HyperConfig::wal_dir(), &tx_id)?;
+                println!("{}", serde_json::to_string_pretty(&pf)?);
+                return Ok(());
+            }
             let res = rollback_transaction(&HyperConfig::wal_dir(), &tx_id, force)?;
+            if !res.workspace_root.trim().is_empty() {
+                let _ = send_request(&DaemonRequest::NotifyChange {
+                    workspace: res.workspace_root.clone(),
+                });
+            }
             println!("{}", serde_json::to_string_pretty(&res)?);
             Ok(())
         }

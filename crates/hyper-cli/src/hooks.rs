@@ -4,7 +4,8 @@ use hyper_core::git::quick_head;
 use hyper_core::runner::discover_presets;
 use hyper_core::sessions::{discover_active_child_sessions, lookup_session_role};
 use hyper_core::transcript::{
-    inspect_transcript_tail, resolve_transcript_path, HealthLevel, TranscriptPulse,
+    detect_four_x_agent_risk_in_value, inspect_transcript_tail, resolve_transcript_path,
+    HealthLevel, TranscriptPulse, FOUR_X_AGENT_REMEDIATION_HINT,
 };
 use hyper_core::update::{
     load_update_state, now_epoch_ms_u64, spawn_detached_update_check, UpdateState,
@@ -248,6 +249,10 @@ struct GuardState {
     last_child_alert_sig: String,
     #[serde(default)]
     last_collision_sig: String,
+    #[serde(default)]
+    last_zero_cache_warned_step: i64,
+    #[serde(default)]
+    last_four_x_warned_step: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -630,8 +635,18 @@ pub fn run_pre_invocation() -> Result<()> {
     };
 
     let has_loop_streak = pulse.consecutive_error_streak >= 2;
+    let has_zero_cache_streak = pulse.zero_cache_streak >= 2;
+    let four_x_evidence = pulse
+        .four_x_agent_evidence
+        .clone()
+        .or_else(|| detect_four_x_agent_risk_in_value(&payload));
     let self_alert_eligible = pulse.health != HealthLevel::Green || has_loop_streak;
-    if !self_alert_eligible && child_alerts.is_empty() && collision_alert.is_none() {
+    if !self_alert_eligible
+        && !has_zero_cache_streak
+        && four_x_evidence.is_none()
+        && child_alerts.is_empty()
+        && collision_alert.is_none()
+    {
         println!("{{}}");
         return Ok(());
     }
@@ -653,6 +668,8 @@ pub fn run_pre_invocation() -> Result<()> {
         last_child_alert_step: prev.last_child_alert_step,
         last_child_alert_sig: prev.last_child_alert_sig.clone(),
         last_collision_sig: prev.last_collision_sig.clone(),
+        last_zero_cache_warned_step: prev.last_zero_cache_warned_step,
+        last_four_x_warned_step: prev.last_four_x_warned_step,
     };
 
     let mut messages: Vec<String> = Vec::new();
@@ -696,6 +713,28 @@ pub fn run_pre_invocation() -> Result<()> {
                     code_ws,
                 ));
             }
+        }
+    }
+
+    if has_zero_cache_streak
+        && (prev.last_zero_cache_warned_step == 0
+            || (step_i64 - prev.last_zero_cache_warned_step) >= 4)
+    {
+        next_state.last_zero_cache_warned_step = step_i64.max(1);
+        messages.push(format!(
+            "[AGY Hyper Quota Guard] Cold cache streak detected ({} consecutive turns with 0 cache_read_tokens, {:.1}k uncached input). Keep turns inside prompt-cache TTL, avoid mid-session model or prompt churn, or run /compact if cache fails to warm.",
+            pulse.zero_cache_streak,
+            pulse.zero_cache_input_tokens as f64 / 1000.0
+        ));
+    }
+
+    if let Some(evidence) = four_x_evidence {
+        if prev.last_four_x_warned_step == 0 || (step_i64 - prev.last_four_x_warned_step) >= 20 {
+            next_state.last_four_x_warned_step = step_i64.max(1);
+            messages.push(format!(
+                "[AGY Hyper Quota Guard] Custom/plugin agent invocation detected ({}) which may trigger a 4x quota multiplier in Antigravity CLI v1.5.17+. {}",
+                evidence, FOUR_X_AGENT_REMEDIATION_HINT
+            ));
         }
     }
 
@@ -991,6 +1030,14 @@ mod tests {
             model_switched_from: None,
             consecutive_error_streak: 0,
             repeat_error_signature: None,
+            zero_cache_streak: 0,
+            zero_cache_input_tokens: 0,
+            four_x_agent_risk: false,
+            four_x_agent_evidence: None,
+            orchestrator_active: false,
+            orchestrator_evidence: None,
+            quota_remaining_pct: None,
+            banked_reset_ready: false,
             health,
             health_reason: reason.into(),
         }
@@ -1280,5 +1327,14 @@ mod tests {
         assert!(extract_eligible_stop_job(&canceled_stop, None).is_none());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn guard_state_deserializes_legacy_json_with_zero_cache_and_four_x_defaults() {
+        let legacy = r#"{"last_warned_step":10,"total_tokens":50000}"#;
+        let parsed: GuardState = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.last_warned_step, 10);
+        assert_eq!(parsed.last_zero_cache_warned_step, 0);
+        assert_eq!(parsed.last_four_x_warned_step, 0);
     }
 }

@@ -1,6 +1,7 @@
 use crate::protocol::{
     AuditEvent, CockpitSnapshot, DrillOutput, EngineStatus, HandleStored, LiveSplitCacheSummary,
-    PrewarmedCheck, SessionTreeSummary, StatuslinePulseResponse, SubagentSnapshot,
+    PrewarmedCheck, QuotaAlert, RadarAttentionItem, RadarCompactSummary, SessionTreeSummary,
+    StatuslinePulseResponse, SubagentSnapshot,
 };
 use hyper_core::bench::{analyze_transcript, SessionBenchmark};
 use hyper_core::config::{truncate_utf8_bytes, HyperConfig, Profile};
@@ -9,16 +10,23 @@ use hyper_core::context_pack::{
     ContextPackRequest, ContextPackResult,
 };
 use hyper_core::jail::WorkspaceJail;
+use hyper_core::radar::{
+    build_radar_compact_summary, build_session_radar, SessionRadarResponse,
+};
 use hyper_core::runner::{discover_presets, run_check, CheckRequest};
 use hyper_core::sessions::{
     collect_descendant_sessions, discover_primary_transcript, discover_session_summaries,
     resolve_root_conversation_id,
 };
-use hyper_core::transcript::{inspect_transcript_tail, resolve_transcript_path, HealthLevel};
+use hyper_core::transcript::{
+    inspect_transcript_tail, resolve_transcript_path, HealthLevel, TranscriptPulse,
+    BANKED_RESET_QUOTA_THRESHOLD_PCT, FOUR_X_AGENT_REMEDIATION_HINT,
+};
 use hyper_core::update::load_update_state;
 use hyper_core::usage::{
-    build_session_usage, default_brain_dirs, model_ttl_family, now_epoch_ms, ModelTtlEstimate,
-    TokenBucket, UsageLedger, UsageWindow, UsageWindowReport,
+    build_session_usage, default_brain_dirs, is_orchestrator_executor_model, is_orchestrator_model,
+    is_orchestrator_planner_model, is_orchestrator_transition, model_ttl_family, now_epoch_ms,
+    ModelTtlEstimate, TokenBucket, UsageLedger, UsageWindow, UsageWindowReport,
 };
 use hyper_core::wal::{list_transactions, rollback_transaction, RollbackResult};
 use notify::event::ModifyKind;
@@ -205,6 +213,7 @@ pub struct DaemonState {
     pack_cache_hits: u64,
     pack_cache_misses: u64,
     handles: Arc<Mutex<HandleStore>>,
+    last_reported_quota: Arc<Mutex<Option<(Instant, f64)>>>,
     events: VecDeque<AuditEvent>,
 }
 
@@ -340,8 +349,72 @@ impl DaemonState {
             pack_cache_hits: 0,
             pack_cache_misses: 0,
             handles: Arc::new(Mutex::new(HandleStore::default())),
+            last_reported_quota: Arc::new(Mutex::new(None)),
             events: VecDeque::with_capacity(MAX_EVENTS),
         }
+    }
+
+    pub fn record_reported_quota(&self, pct: f64) {
+        if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
+            return;
+        }
+        if let Ok(mut guard) = self.last_reported_quota.lock() {
+            *guard = Some((Instant::now(), pct));
+        }
+    }
+
+    pub fn recent_reported_quota(&self) -> Option<f64> {
+        let guard = self.last_reported_quota.lock().ok()?;
+        let (ts, pct) = (*guard)?;
+        if ts.elapsed() <= Duration::from_secs(900) {
+            Some(pct)
+        } else {
+            None
+        }
+    }
+
+    /// Strict DELETE-on-write invalidation for `pack_cache`, `ast_cache`, and `prewarm_cache`.
+    /// Never attempts stale in-place patching when workspace files mutate.
+    pub fn invalidate_workspace_caches(&mut self, workspace: &str) {
+        let trimmed = workspace.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let raw_path = Path::new(trimmed);
+        let canon_path = fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
+        let canon_str = canon_path.display().to_string();
+
+        self.pack_cache.retain(|_, (_, _, pack)| {
+            let p_str = pack.workspace.as_str();
+            let p_path = Path::new(p_str);
+            !(p_str == trimmed
+                || p_str == canon_str
+                || p_path.starts_with(raw_path)
+                || p_path.starts_with(&canon_path))
+        });
+
+        self.ast_cache.invalidate_workspace(raw_path);
+        if canon_path != raw_path {
+            self.ast_cache.invalidate_workspace(&canon_path);
+        }
+
+        if let Ok(mut prewarm) = self.prewarm_cache.lock() {
+            prewarm.retain(|(ws, _), _| ws != trimmed && ws != &canon_str);
+        }
+    }
+
+    /// Fallback full DELETE invalidation when a rollback/write lacks a workspace path.
+    pub fn invalidate_all_caches(&mut self) {
+        self.pack_cache.clear();
+        self.ast_cache.clear();
+        if let Ok(mut prewarm) = self.prewarm_cache.lock() {
+            prewarm.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cache_entry_counts(&self) -> (usize, usize) {
+        (self.pack_cache.len(), self.ast_cache.len())
     }
 
     pub fn flush_stats_now(&mut self) {
@@ -418,6 +491,13 @@ impl DaemonState {
         detail: String,
         blocked: bool,
     ) {
+        if !blocked && matches!(kind.as_str(), "wal_capture" | "hyper_edit" | "rollback") {
+            if let Some(ws) = workspace.as_deref().filter(|s| !s.trim().is_empty()) {
+                self.invalidate_workspace_caches(ws);
+            } else if kind == "rollback" {
+                self.invalidate_all_caches();
+            }
+        }
         if kind != "wal_capture" {
             self.stats.total_calls += 1;
             self.stats.cumulative_tool_ms += duration_ms;
@@ -498,6 +578,7 @@ impl DaemonState {
 
         self.pack_seq += 1;
         let seq = self.pack_seq;
+        let mut stale_hit = false;
         if let Some((cached_rev, last_used, cached_pack)) = self.pack_cache.get_mut(&cache_key) {
             if *cached_rev == rev
                 || (!cached_pack.files.is_empty() && is_pack_fresh(&jail, cached_pack))
@@ -509,6 +590,10 @@ impl DaemonState {
                 self.maybe_flush_stats();
                 return Ok((res, true));
             }
+            stale_hit = true;
+        }
+        if stale_hit {
+            self.pack_cache.remove(&cache_key);
         }
 
         self.pack_cache_misses += 1;
@@ -609,6 +694,14 @@ impl DaemonState {
         };
         self.schedule_tier2_prewarm(&canonical, rev);
         rev
+    }
+
+    /// Strict DELETE-on-write hook for explicit edit/write/rollback notifications:
+    /// removes `pack_cache`, `ast_cache`, and `prewarm_cache` entries for `workspace`
+    /// before bumping the workspace revision.
+    pub fn notify_write(&mut self, workspace: &str) -> u64 {
+        self.invalidate_workspace_caches(workspace);
+        self.bump_workspace_rev(workspace)
     }
 
     pub fn record_check_target(&mut self, workspace: &str, preset: &str) {
@@ -860,9 +953,15 @@ impl DaemonState {
     }
 
     pub fn record_rollback(&mut self, tx_id: &str, res: &RollbackResult) {
+        let ws_opt = (!res.workspace_root.trim().is_empty()).then(|| res.workspace_root.clone());
+        if let Some(ws) = ws_opt.as_deref() {
+            self.notify_write(ws);
+        } else {
+            self.invalidate_all_caches();
+        }
         self.record_event(
             "rollback".into(),
-            None,
+            ws_opt,
             2,
             0,
             0,
@@ -932,7 +1031,264 @@ pub fn build_statusline_pulse(
         effective_tps: bench.as_ref().map(|b| b.effective_tps).unwrap_or(0.0),
         hyper_adoption_ratio: bench.as_ref().map(|b| b.hyper_adoption_ratio).unwrap_or(0.0),
         total_turns: bench.as_ref().map(|b| b.total_turns).unwrap_or(0),
+        zero_cache_streak: pulse.zero_cache_streak,
+        four_x_agent_risk: pulse.four_x_agent_risk,
+        orchestrator_active: pulse.orchestrator_active
+            || bench
+                .as_ref()
+                .is_some_and(|b| b.split_stats.orchestrator_active),
+        quota_remaining_pct: pulse.quota_remaining_pct,
     })
+}
+
+fn severity_rank(sev: &str) -> u8 {
+    match sev {
+        "critical" => 0,
+        "warning" => 1,
+        _ => 2,
+    }
+}
+
+/// Pure, single-source-of-truth live quota-bleed & orchestrator alert evaluator for `CockpitSnapshot`.
+pub fn evaluate_live_quota_alerts(
+    pulse: Option<&TranscriptPulse>,
+    benchmark: Option<&SessionBenchmark>,
+    session_tree: Option<&SessionTreeSummary>,
+    cached_cli_quota_pct: Option<f64>,
+) -> (Vec<QuotaAlert>, bool) {
+    let selected_id = pulse.map(|p| p.conversation_id.clone());
+
+    let root_model = pulse
+        .and_then(|p| p.model.as_deref())
+        .or_else(|| benchmark.and_then(|b| b.split_stats.primary_model.as_deref()));
+
+    let tree_has_orchestrator = session_tree.is_some_and(|tree| {
+        let root_is_planner = is_orchestrator_planner_model(root_model);
+        tree.subagents.iter().any(|s| {
+            is_orchestrator_model(s.model.as_deref())
+                || (root_is_planner && is_orchestrator_executor_model(s.model.as_deref()))
+        })
+    });
+
+    let orchestrator_active = pulse.is_some_and(|p| p.orchestrator_active)
+        || benchmark.is_some_and(|b| b.split_stats.orchestrator_active)
+        || is_orchestrator_model(root_model)
+        || tree_has_orchestrator;
+
+    let mut alerts: Vec<QuotaAlert> = Vec::new();
+
+    // 1. Live zero-cache streak (cold miss bleeding)
+    if let Some(p) = pulse {
+        if p.zero_cache_streak >= 2 {
+            let severity = if p.zero_cache_streak >= 3 || p.zero_cache_input_tokens >= 80_000 {
+                "critical"
+            } else {
+                "warning"
+            };
+            alerts.push(QuotaAlert {
+                code: "zero_cache_streak".to_string(),
+                severity: severity.to_string(),
+                title: format!(
+                    "Cold cache streak ({} turns · 0 cache read)",
+                    p.zero_cache_streak
+                ),
+                detail: format!(
+                    "{} consecutive turns ran with 0 cache_read_tokens ({:.1}k uncached input).",
+                    p.zero_cache_streak,
+                    p.zero_cache_input_tokens as f64 / 1000.0
+                ),
+                action_hint: Some(
+                    "Keep turns inside prompt-cache TTL, avoid mid-session model or prompt churn, or run /compact if cache fails to warm."
+                        .to_string(),
+                ),
+                session_id: Some(p.conversation_id.clone()),
+                metric_value: Some(f64::from(p.zero_cache_streak)),
+            });
+        }
+
+        // 2. 4x custom/plugin agent risk (Antigravity CLI v1.5.17+)
+        if p.four_x_agent_risk {
+            let evidence = p
+                .four_x_agent_evidence
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("custom agent");
+            alerts.push(QuotaAlert {
+                code: "four_x_agent_risk".to_string(),
+                severity: "warning".to_string(),
+                title: "Custom agent 4x quota multiplier risk".to_string(),
+                detail: format!(
+                    "Detected non-default agent invocation ({}) which may incur a 4x quota multiplier in Antigravity CLI v1.5.17+.",
+                    evidence
+                ),
+                action_hint: Some(FOUR_X_AGENT_REMEDIATION_HINT.to_string()),
+                session_id: Some(p.conversation_id.clone()),
+                metric_value: Some(4.0),
+            });
+        }
+    }
+
+    // 3. Accidental split-cache drop (excluding intentional Orchestrator planner <-> Hydrogen transitions)
+    let mut accidental_drop_pct = 0.0f64;
+    let mut accidental_uncached = 0u64;
+    let mut accidental_count = 0usize;
+
+    if let Some(b) = benchmark {
+        let mut drop_sum = 0.0f64;
+        for ev in &b.split_stats.model_switches {
+            let is_orch = ev.is_orchestrator_transition
+                || is_orchestrator_transition(&ev.from_raw_model, &ev.to_raw_model);
+            if !is_orch {
+                accidental_count += 1;
+                drop_sum += ev.cache_drop_ratio;
+                accidental_uncached = accidental_uncached.saturating_add(ev.uncached_input_tokens);
+            }
+        }
+        if accidental_count > 0 {
+            accidental_drop_pct = ((drop_sum / accidental_count as f64) * 1000.0).round() / 10.0;
+        }
+    }
+
+    if accidental_count == 0 {
+        if let Some(sc) = session_tree.and_then(|t| t.split_cache.as_ref()) {
+            let total_acc = sc.model_switch_count + sc.subagent_handoffs;
+            if total_acc > 0 && sc.cache_drop_pct >= 25.0 && sc.uncached_penalty_tokens >= 20_000 {
+                accidental_count = total_acc;
+                accidental_drop_pct = sc.cache_drop_pct;
+                accidental_uncached = sc.uncached_penalty_tokens;
+            }
+        }
+    }
+
+    if accidental_count > 0 && accidental_drop_pct >= 25.0 && accidental_uncached >= 20_000 {
+        let severity = if accidental_drop_pct >= 60.0 && accidental_uncached >= 100_000 {
+            "critical"
+        } else {
+            "warning"
+        };
+        alerts.push(QuotaAlert {
+            code: "split_cache_drop".to_string(),
+            severity: severity.to_string(),
+            title: format!(
+                "Split-cache drop -{:.1}pp ({:.0}k uncached)",
+                accidental_drop_pct,
+                accidental_uncached as f64 / 1000.0
+            ),
+            detail: format!(
+                "{} non-orchestrator model switch or cold subagent handoff(s) triggered {:.1}k uncached prefill tokens.",
+                accidental_count,
+                accidental_uncached as f64 / 1000.0
+            ),
+            action_hint: Some(
+                "Avoid mid-session cross-family model switches; keep one model family warm per thread or use Orchestrator mode."
+                    .to_string(),
+            ),
+            session_id: selected_id.clone(),
+            metric_value: Some(accidental_drop_pct),
+        });
+    }
+
+    // 4. Orchestrator awareness (informational — never a false-positive split-cache alarm)
+    if orchestrator_active {
+        let ev_note = pulse
+            .and_then(|p| p.orchestrator_evidence.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!(" ({})", s))
+            .unwrap_or_default();
+        alerts.push(QuotaAlert {
+            code: "orchestrator_active".to_string(),
+            severity: "info".to_string(),
+            title: "Orchestrator mode active".to_string(),
+            detail: format!(
+                "Intentional planner + Hydrogen executor delegation detected{}; expected cross-tier transitions are excluded from split-cache alarms.",
+                ev_note
+            ),
+            action_hint: None,
+            session_id: selected_id.clone(),
+            metric_value: None,
+        });
+    }
+
+    // 5. Banked Quota Reset awareness (< 20% reported remaining, matching agy v1.5.18+)
+    let effective_quota_pct = pulse
+        .and_then(|p| p.quota_remaining_pct)
+        .or(cached_cli_quota_pct);
+    if let Some(pct) = effective_quota_pct {
+        if pct.is_finite() && (0.0..BANKED_RESET_QUOTA_THRESHOLD_PCT).contains(&pct) {
+            let rounded = (pct * 10.0).round() / 10.0;
+            alerts.push(QuotaAlert {
+                code: "banked_reset_ready".to_string(),
+                severity: "info".to_string(),
+                title: format!("Banked Quota Reset ready ({:.0}% remaining)", rounded),
+                detail: format!(
+                    "Reported quota remaining is {:.1}% (<20%); Antigravity v1.5.18+ Banked Quota Reset is eligible when needed.",
+                    rounded
+                ),
+                action_hint: Some(
+                    "Use Antigravity Banked Quota Reset when ready, or shift routine work to a lighter tier to preserve burst quota."
+                        .to_string(),
+                ),
+                session_id: selected_id,
+                metric_value: Some(rounded),
+            });
+        }
+    }
+
+    alerts.sort_by_key(|a| severity_rank(&a.severity));
+    (alerts, orchestrator_active)
+}
+
+fn merge_subagent_attention_into_radar(
+    mut summary: RadarCompactSummary,
+    session_tree: Option<&SessionTreeSummary>,
+) -> RadarCompactSummary {
+    let Some(tree) = session_tree else {
+        return summary;
+    };
+    let mut existing: HashSet<String> = summary
+        .attention_items
+        .iter()
+        .map(|it| it.session_id.clone())
+        .collect();
+    for sub in &tree.subagents {
+        if !sub.active || (!sub.error_loop && !sub.stalled) {
+            continue;
+        }
+        if !existing.insert(sub.conversation_id.clone()) {
+            continue;
+        }
+        summary.total = summary.total.saturating_add(1);
+        let (state, reason) = if sub.error_loop {
+            summary.error = summary.error.saturating_add(1);
+            let detail = sub
+                .last_error_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!("{} consecutive errors: {}", sub.consecutive_error_streak, s))
+                .unwrap_or_else(|| format!("{} consecutive errors", sub.consecutive_error_streak));
+            ("error".to_string(), detail)
+        } else {
+            summary.stalled = summary.stalled.saturating_add(1);
+            ("stalled".to_string(), format!("Subagent silent for {}s", sub.idle_secs))
+        };
+        let title = if !sub.title.trim().is_empty() {
+            sub.title.clone()
+        } else if !sub.agent_name.trim().is_empty() {
+            format!("{} #{}", sub.agent_name, &sub.conversation_id[..sub.conversation_id.len().min(8)])
+        } else {
+            format!("Subagent #{}", &sub.conversation_id[..sub.conversation_id.len().min(8)])
+        };
+        summary.attention_items.push(RadarAttentionItem {
+            session_id: sub.conversation_id.clone(),
+            title,
+            client: "agy".to_string(),
+            state,
+            idle_secs: sub.idle_secs,
+            alert_reason: reason,
+        });
+    }
+    summary.attention_items.truncate(12);
+    summary
 }
 
 /// Shared lock-free cockpit snapshot builder used by both the daemon and CLI fallback.
@@ -944,6 +1300,31 @@ pub fn build_cockpit_snapshot(
     usage_cache: Option<&Mutex<UsageLedgerCache>>,
     conversation_id: Option<&str>,
     transcript_path: Option<&str>,
+) -> CockpitSnapshot {
+    build_cockpit_snapshot_with_context(
+        engine,
+        config,
+        recent_events,
+        bench_cache,
+        usage_cache,
+        conversation_id,
+        transcript_path,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_cockpit_snapshot_with_context(
+    engine: EngineStatus,
+    config: HyperConfig,
+    recent_events: Vec<AuditEvent>,
+    bench_cache: Option<&Mutex<BenchCache>>,
+    usage_cache: Option<&Mutex<UsageLedgerCache>>,
+    conversation_id: Option<&str>,
+    transcript_path: Option<&str>,
+    cached_radar: Option<&SessionRadarResponse>,
+    cached_cli_quota_pct: Option<f64>,
 ) -> CockpitSnapshot {
     let all_sessions = discover_session_summaries(60);
     let tpath = resolve_transcript_path(transcript_path, conversation_id)
@@ -1034,29 +1415,27 @@ pub fn build_cockpit_snapshot(
 
         let root_in = combined_input;
         let root_cr = combined_cache;
-        let root_primary_fam = root_bench
+        let root_raw_model = root_bench
             .as_ref()
-            .and_then(|b| b.split_stats.primary_model.as_deref())
+            .and_then(|b| b.split_stats.primary_model.as_deref());
+        let root_primary_fam = root_raw_model
             .map(|m| model_ttl_family(Some(m)))
             .filter(|f| f != hyper_core::usage::UNATTRIBUTED_MODEL);
-        let mut tree_switch_count = root_bench
-            .as_ref()
-            .map(|b| b.split_stats.model_switch_count)
-            .unwrap_or(0);
-        let mut tree_switch_uncached = root_bench
-            .as_ref()
-            .map(|b| b.split_stats.switch_uncached_input_tokens)
-            .unwrap_or(0);
-        let mut tree_switch_drop_sum: f64 = root_bench
-            .as_ref()
-            .map(|b| {
-                b.split_stats
-                    .model_switches
-                    .iter()
-                    .map(|e| e.cache_drop_ratio)
-                    .sum()
-            })
-            .unwrap_or(0.0);
+        let mut tree_switch_count = 0usize;
+        let mut tree_switch_uncached = 0u64;
+        let mut tree_switch_drop_sum: f64 = 0.0;
+        if let Some(rb) = &root_bench {
+            for ev in &rb.split_stats.model_switches {
+                if !ev.is_orchestrator_transition
+                    && !is_orchestrator_transition(&ev.from_raw_model, &ev.to_raw_model)
+                {
+                    tree_switch_count += 1;
+                    tree_switch_uncached =
+                        tree_switch_uncached.saturating_add(ev.uncached_input_tokens);
+                    tree_switch_drop_sum += ev.cache_drop_ratio;
+                }
+            }
+        }
         let mut exec_in = 0u64;
         let mut exec_cr = 0u64;
         let mut exec_cold_in = 0u64;
@@ -1087,27 +1466,32 @@ pub fn build_cockpit_snapshot(
                         .or_default()
                         .add_assign(bucket);
                 }
-                tree_switch_count += cb.split_stats.model_switch_count;
-                tree_switch_uncached = tree_switch_uncached
-                    .saturating_add(cb.split_stats.switch_uncached_input_tokens);
-                tree_switch_drop_sum += cb
-                    .split_stats
-                    .model_switches
-                    .iter()
-                    .map(|e| e.cache_drop_ratio)
-                    .sum::<f64>();
+                for ev in &cb.split_stats.model_switches {
+                    if !ev.is_orchestrator_transition
+                        && !is_orchestrator_transition(&ev.from_raw_model, &ev.to_raw_model)
+                    {
+                        tree_switch_count += 1;
+                        tree_switch_uncached =
+                            tree_switch_uncached.saturating_add(ev.uncached_input_tokens);
+                        tree_switch_drop_sum += ev.cache_drop_ratio;
+                    }
+                }
+                let child_raw_m = cb.split_stats.primary_model.as_deref();
+                let is_orch_child = is_orchestrator_model(child_raw_m)
+                    || match (root_raw_model, child_raw_m) {
+                        (Some(rm), Some(cm)) => is_orchestrator_transition(rm, cm),
+                        _ => false,
+                    };
                 let cf_in = cb.split_stats.first_turn_input_tokens;
                 let cf_cr = cb.split_stats.first_turn_cache_read_tokens;
-                if cf_in + cf_cr > 0 {
+                if cf_in + cf_cr > 0 && !is_orch_child {
                     exec_handoffs += 1;
                     exec_cold_in = exec_cold_in.saturating_add(cf_in);
                     exec_cold_cr = exec_cold_cr.saturating_add(cf_cr);
                 }
-                if let (Some(rf), Some(cm)) =
-                    (root_primary_fam.as_deref(), cb.split_stats.primary_model.as_deref())
-                {
+                if let (Some(rf), Some(cm)) = (root_primary_fam.as_deref(), child_raw_m) {
                     let cf = model_ttl_family(Some(cm));
-                    if cf != hyper_core::usage::UNATTRIBUTED_MODEL && cf != rf {
+                    if cf != hyper_core::usage::UNATTRIBUTED_MODEL && cf != rf && !is_orch_child {
                         cross_model_subagents += 1;
                     }
                 }
@@ -1315,9 +1699,33 @@ pub fn build_cockpit_snapshot(
         .take(8)
         .collect();
     let transactions = list_transactions(&HyperConfig::wal_dir(), 25);
+    let snap_now_ms = now_ms();
     let write_collisions =
-        hyper_core::wal::detect_write_collisions(&transactions, now_ms(), 600_000);
+        hyper_core::wal::detect_write_collisions(&transactions, snap_now_ms, 600_000);
     let update_state = Some(load_update_state(&engine.version));
+
+    let (quota_alerts, orchestrator_active) = evaluate_live_quota_alerts(
+        pulse.as_ref(),
+        benchmark.as_ref(),
+        session_tree.as_ref(),
+        cached_cli_quota_pct,
+    );
+
+    let radar_compact_base = if let Some(radar_resp) = cached_radar {
+        build_radar_compact_summary(radar_resp, snap_now_ms)
+    } else if std::env::var_os("AGY_HYPER_BRAIN_DIR").is_some()
+        && std::env::var_os("AGY_HYPER_SUMMARIES_DB").is_none()
+        && std::env::var_os("AGY_HYPER_CODEX_DB").is_none()
+    {
+        RadarCompactSummary::default()
+    } else {
+        let radar_resp = build_session_radar(8, config.enable_radar_sound, None, None);
+        build_radar_compact_summary(&radar_resp, snap_now_ms)
+    };
+    let radar_summary = Some(merge_subagent_attention_into_radar(
+        radar_compact_base,
+        session_tree.as_ref(),
+    ));
 
     CockpitSnapshot {
         engine,
@@ -1332,6 +1740,9 @@ pub fn build_cockpit_snapshot(
         write_collisions,
         recent_events,
         update_state,
+        quota_alerts,
+        orchestrator_active,
+        radar_summary,
     }
 }
 
@@ -1776,5 +2187,240 @@ mod tests {
         assert!(pack_mutated.compact_markdown.contains("saturating_add(42)"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn delete_on_write_evicts_pack_and_ast_caches_on_edit_wal_capture_and_rollback() {
+        let tmp = std::env::temp_dir().join(format!(
+            "agy-hyper-delete-on-write-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let ws_a = tmp.join("ws_a");
+        let ws_b = tmp.join("ws_b");
+        fs::create_dir_all(ws_a.join("src")).unwrap();
+        fs::create_dir_all(ws_b.join("src")).unwrap();
+        fs::write(
+            ws_a.join("src/mod_a.rs"),
+            "pub fn compute_a(v: u32) -> u32 {\n    v + 1\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            ws_b.join("src/mod_b.rs"),
+            "pub fn compute_b(v: u32) -> u32 {\n    v + 9\n}\n",
+        )
+        .unwrap();
+
+        let mut state = DaemonState::new();
+        state.config.prewarm_tier2 = false;
+        state.config.allow_outside_workspace = false;
+        state.config.block_secret_files = true;
+        let ws_a_str = ws_a.to_str().unwrap();
+        let ws_b_str = ws_b.to_str().unwrap();
+
+        let req_a = ContextPackRequest {
+            query: Some("compute_a".into()),
+            focus_paths: vec!["src/mod_a.rs".into()],
+            symbols: vec!["compute_a".into()],
+            include_outlines: true,
+            include_git: false,
+            max_bytes: 8200,
+        };
+        let req_b = ContextPackRequest {
+            query: Some("compute_b".into()),
+            focus_paths: vec!["src/mod_b.rs".into()],
+            symbols: vec!["compute_b".into()],
+            include_outlines: true,
+            include_git: false,
+            max_bytes: 8200,
+        };
+
+        // Populate both workspaces in pack_cache and ast_cache.
+        let (_, hit_a1) = state.pack_context(ws_a_str, &req_a).unwrap();
+        let (_, hit_b1) = state.pack_context(ws_b_str, &req_b).unwrap();
+        assert!(!hit_a1 && !hit_b1);
+        let (packs_before, asts_before) = state.cache_entry_counts();
+        assert_eq!(packs_before, 2);
+        assert!(asts_before >= 2);
+
+        // 1. Explicit write notification (`hyper_edit` / `PostToolUse` NotifyChange) DELETES ws_a entries while keeping ws_b intact.
+        // Same-length byte edit (`v + 1` -> `v + 2`) must still be freshly read after DELETE-on-write!
+        fs::write(
+            ws_a.join("src/mod_a.rs"),
+            "pub fn compute_a(v: u32) -> u32 {\n    v + 2\n}\n",
+        )
+        .unwrap();
+        state.notify_write(ws_a_str);
+        let (packs_after_edit, asts_after_edit) = state.cache_entry_counts();
+        assert_eq!(packs_after_edit, 1, "ws_a pack_cache entry must be deleted on write");
+        assert!(asts_after_edit < asts_before, "ws_a ast_cache entry must be deleted on write");
+
+        let (pack_a2, hit_a2) = state.pack_context(ws_a_str, &req_a).unwrap();
+        assert!(!hit_a2, "re-packing ws_a after notify_write must miss deleted cache");
+        assert!(pack_a2.compact_markdown.contains("v + 2"));
+        let (_, hit_b2) = state.pack_context(ws_b_str, &req_b).unwrap();
+        assert!(hit_b2, "unrelated workspace ws_b cache must remain warm");
+
+        // 2. Native capture (`PostToolUse` wal_capture event) DELETES ws_a entries.
+        state.record_event(
+            "wal_capture".into(),
+            Some(ws_a_str.to_string()),
+            1,
+            0,
+            0,
+            "captured edit_file".into(),
+            false,
+        );
+        let (packs_after_wal, _) = state.cache_entry_counts();
+        assert_eq!(packs_after_wal, 1, "wal_capture must delete ws_a pack_cache");
+
+        // 3. Rollback event (`record_rollback`) DELETES ws_a entries.
+        let _ = state.pack_context(ws_a_str, &req_a).unwrap();
+        assert_eq!(state.cache_entry_counts().0, 2);
+        state.record_rollback(
+            "tx_test_1",
+            &RollbackResult {
+                tx_id: "tx_test_1".into(),
+                workspace_root: ws_a_str.to_string(),
+                restored_files: vec!["src/mod_a.rs".into()],
+                removed_created_files: vec![],
+                skipped_or_conflicts: vec![],
+            },
+        );
+        assert_eq!(state.cache_entry_counts().0, 1, "rollback must delete ws_a pack_cache");
+
+        // Workspace-less rollback falls back to clearing all caches.
+        state.record_rollback(
+            "tx_test_2",
+            &RollbackResult {
+                tx_id: "tx_test_2".into(),
+                workspace_root: String::new(),
+                restored_files: vec![],
+                removed_created_files: vec![],
+                skipped_or_conflicts: vec![],
+            },
+        );
+        assert_eq!(state.cache_entry_counts(), (0, 0));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn evaluates_live_quota_alerts_and_deserializes_legacy_cockpit_snapshot() {
+        use hyper_core::bench::{ModelSwitchEvent, SessionSplitStats};
+
+        let pulse = TranscriptPulse {
+            conversation_id: "conv-bleed-1".into(),
+            model: Some("gemini-4-neon-xhigh".into()),
+            zero_cache_streak: 3,
+            zero_cache_input_tokens: 95_000,
+            four_x_agent_risk: true,
+            four_x_agent_evidence: Some("custom agent flag `--agent reviewer`".into()),
+            quota_remaining_pct: Some(15.0),
+            banked_reset_ready: true,
+            ..Default::default()
+        };
+        let bench = SessionBenchmark {
+            split_stats: SessionSplitStats {
+                primary_model: Some("gemini-4-neon-xhigh".into()),
+                model_switches: vec![ModelSwitchEvent {
+                    step_index: 4,
+                    from_model: "gemini-4-neon".into(),
+                    to_model: "gemini-4-carbon".into(),
+                    from_raw_model: "gemini-4-neon-xhigh".into(),
+                    to_raw_model: "gemini-4-carbon-medium".into(),
+                    same_family: false,
+                    is_orchestrator_transition: false,
+                    prev_cache_hit_ratio: 0.94,
+                    post_cache_hit_ratio: 0.04,
+                    cache_drop_ratio: 0.90,
+                    uncached_input_tokens: 80_000,
+                    prompt_tokens: 84_000,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let (alerts, orch_active) = evaluate_live_quota_alerts(Some(&pulse), Some(&bench), None, None);
+        assert!(!orch_active);
+        let codes: Vec<&str> = alerts.iter().map(|a| a.code.as_str()).collect();
+        assert!(codes.contains(&"zero_cache_streak"));
+        assert!(codes.contains(&"four_x_agent_risk"));
+        assert!(codes.contains(&"split_cache_drop"));
+        assert!(codes.contains(&"banked_reset_ready"));
+        assert_eq!(alerts[0].severity, "critical");
+
+        // Orchestrator session emits info `orchestrator_active` and no false-positive `split_cache_drop`.
+        let orch_pulse = TranscriptPulse {
+            conversation_id: "conv-orch-1".into(),
+            model: Some("gemini-pro-orchestrator-argon".into()),
+            orchestrator_active: true,
+            orchestrator_evidence: Some("orchestrator model gemini-pro-orchestrator-argon".into()),
+            ..Default::default()
+        };
+        let orch_bench = SessionBenchmark {
+            split_stats: SessionSplitStats {
+                primary_model: Some("gemini-pro-orchestrator-argon".into()),
+                orchestrator_active: true,
+                orchestrator_transition_count: 2,
+                model_switches: vec![ModelSwitchEvent {
+                    step_index: 3,
+                    from_model: "gemini-pro-orchestrator-argon".into(),
+                    to_model: "gemini-4-hydrogen".into(),
+                    from_raw_model: "gemini-pro-orchestrator-argon".into(),
+                    to_raw_model: "gemini-4-hydrogen-low".into(),
+                    same_family: false,
+                    is_orchestrator_transition: true,
+                    prev_cache_hit_ratio: 0.92,
+                    post_cache_hit_ratio: 0.10,
+                    cache_drop_ratio: 0.82,
+                    uncached_input_tokens: 60_000,
+                    prompt_tokens: 65_000,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (orch_alerts, is_orch) =
+            evaluate_live_quota_alerts(Some(&orch_pulse), Some(&orch_bench), None, Some(18.0));
+        assert!(is_orch);
+        assert!(orch_alerts.iter().any(|a| a.code == "orchestrator_active" && a.severity == "info"));
+        assert!(orch_alerts.iter().any(|a| a.code == "banked_reset_ready" && a.severity == "info"));
+        assert!(!orch_alerts.iter().any(|a| a.code == "split_cache_drop"));
+
+        // Backwards compatibility: legacy CockpitSnapshot JSON without new v0.6.1 fields deserializes cleanly.
+        let legacy_snap = serde_json::json!({
+            "engine": EngineStatus {
+                pid: 1,
+                version: "0.6.0".into(),
+                uptime_secs: 10,
+                rss_mb: 12.0,
+                active_workspaces: vec![],
+                handles_cached: 0,
+                prewarm_cached: 0,
+                ast_cache_entries: 0,
+                ast_cache_hits: 0,
+                ast_cache_misses: 0,
+                pack_cache_hits: 0,
+                pack_cache_misses: 0,
+                tool_counts: HashMap::new(),
+                total_calls: 0,
+                total_saved_ms: 0,
+                total_turns_saved: 0,
+                blocked_security_events: 0,
+                avg_tool_latency_ms: 0.0,
+            },
+            "config": HyperConfig::default(),
+            "pulse": null,
+            "benchmark": null,
+            "recent_sessions": [],
+            "transactions": [],
+            "recent_events": []
+        });
+        let parsed: CockpitSnapshot = serde_json::from_value(legacy_snap).unwrap();
+        assert!(parsed.quota_alerts.is_empty());
+        assert!(!parsed.orchestrator_active);
+        assert!(parsed.radar_summary.is_none());
     }
 }

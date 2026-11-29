@@ -109,12 +109,13 @@ pub fn sanitize_model_family_label(raw: &str) -> String {
     let cleaned: String = fam
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
-        .take(24)
+        .take(32)
         .collect();
-    if cleaned.is_empty() {
+    let trimmed_clean = cleaned.trim_end_matches('-');
+    if trimmed_clean.is_empty() {
         "other-model".to_string()
     } else {
-        cleaned
+        trimmed_clean.to_string()
     }
 }
 
@@ -719,12 +720,14 @@ mod tests {
                     from_raw_model: "gemini-4-neon-xhigh".into(),
                     to_raw_model: "gemini-4-carbon-medium".into(),
                     same_family: false,
+                    is_orchestrator_transition: false,
                     prev_cache_hit_ratio: 0.96,
                     post_cache_hit_ratio: 0.02,
                     cache_drop_ratio: 0.94,
                     uncached_input_tokens: 145_000,
                     prompt_tokens: 148_000,
                 }],
+                ..Default::default()
             },
             turns: vec![],
             ..Default::default()

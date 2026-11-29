@@ -2,8 +2,9 @@ use crate::bench::{analyze_transcript, ContextCategoryShare, SessionBenchmark};
 use crate::config::HyperConfig;
 use crate::sessions::discover_session_summaries;
 use crate::usage::{
-    default_brain_dirs, model_ttl_family, now_epoch_ms, resolve_model_rate, ModelTtlEstimate,
-    UsageLedger, UsageWindow, UsageWindowReport, UNATTRIBUTED_MODEL,
+    default_brain_dirs, is_orchestrator_model, is_orchestrator_transition, model_ttl_family,
+    now_epoch_ms, resolve_model_rate, ModelTtlEstimate, UsageLedger, UsageWindow,
+    UsageWindowReport, UNATTRIBUTED_MODEL,
 };
 use anyhow::{anyhow, Result};
 use resvg::{tiny_skia, usvg};
@@ -116,6 +117,8 @@ pub struct SplitCacheDiagnostics {
     pub uncached_penalty_tokens: u64,
     pub est_uncached_penalty_usd: f64,
     pub est_uncached_penalty: f64,
+    pub orchestrator_transitions: usize,
+    pub orchestrator_active: bool,
     pub top_transitions: Vec<SplitTransitionPair>,
 }
 
@@ -389,6 +392,8 @@ fn compute_split_cache_diagnostics(
     let mut switch_drop_sum = 0.0f64;
     let mut switch_uncached_tokens = 0u64;
     let mut penalty_usd = 0.0f64;
+    let mut orchestrator_transitions = 0usize;
+    let mut orchestrator_active = false;
 
     #[derive(Default)]
     struct PairAccum {
@@ -451,10 +456,23 @@ fn compute_split_cache_diagnostics(
     for s in sessions {
         let role = roles.get(&s.conversation_id);
         let is_sub = role.map(|r| r.is_subagent).unwrap_or(false);
+        if s.split_stats.orchestrator_active
+            || is_orchestrator_model(s.split_stats.primary_model.as_deref())
+        {
+            orchestrator_active = true;
+        }
 
-        if s.split_stats.model_switch_count > 0 {
-            switch_sessions += 1;
+        if !s.split_stats.model_switches.is_empty() {
+            let mut session_had_accidental_switch = false;
             for ev in &s.split_stats.model_switches {
+                let is_orch = ev.is_orchestrator_transition
+                    || is_orchestrator_transition(&ev.from_raw_model, &ev.to_raw_model);
+                if is_orch {
+                    orchestrator_transitions += 1;
+                    orchestrator_active = true;
+                    continue;
+                }
+                session_had_accidental_switch = true;
                 switch_count += 1;
                 if !ev.same_family {
                     cross_family_switches += 1;
@@ -479,6 +497,9 @@ fn compute_split_cache_diagnostics(
                 acc.uncached_tokens = acc.uncached_tokens.saturating_add(ev.uncached_input_tokens);
                 acc.cost_usd += c_usd;
             }
+            if session_had_accidental_switch {
+                switch_sessions += 1;
+            }
         }
 
         if is_sub {
@@ -486,19 +507,27 @@ fn compute_split_cache_diagnostics(
             let first_cr = s.split_stats.first_turn_cache_read_tokens;
             let first_tot = first_in.saturating_add(first_cr);
             if first_tot > 0 {
-                exec_cold_turns += 1;
-                exec_cold_in = exec_cold_in.saturating_add(first_in);
-                exec_cold_cr = exec_cold_cr.saturating_add(first_cr);
-
                 let child_raw = s
                     .split_stats
                     .primary_model
                     .as_deref()
                     .unwrap_or(UNATTRIBUTED_MODEL);
-                let child_fam = sanitize_model_family_label(&model_ttl_family(Some(child_raw)));
                 let parent_raw = role
                     .and_then(|r| r.parent_conversation_id.as_deref())
                     .and_then(|pid| primary_by_conv.get(pid).copied().flatten());
+                let is_intentional_orch_handoff = is_orchestrator_model(Some(child_raw))
+                    || parent_raw.is_some_and(|pm| is_orchestrator_transition(pm, child_raw));
+                if is_intentional_orch_handoff {
+                    orchestrator_transitions += 1;
+                    orchestrator_active = true;
+                    continue;
+                }
+
+                exec_cold_turns += 1;
+                exec_cold_in = exec_cold_in.saturating_add(first_in);
+                exec_cold_cr = exec_cold_cr.saturating_add(first_cr);
+
+                let child_fam = sanitize_model_family_label(&model_ttl_family(Some(child_raw)));
                 let parent_fam = parent_raw
                     .map(|pm| sanitize_model_family_label(&model_ttl_family(Some(pm))))
                     .unwrap_or_else(|| "orchestrator".to_string());
@@ -609,6 +638,8 @@ fn compute_split_cache_diagnostics(
         uncached_penalty_tokens,
         est_uncached_penalty_usd: round4(penalty_usd),
         est_uncached_penalty: round4(penalty_usd * fx),
+        orchestrator_transitions,
+        orchestrator_active,
         top_transitions,
     }
 }
@@ -977,6 +1008,16 @@ pub fn build_audit_report_from_parts_with_roles(
                 split_cache.executor_cold_start_turns,
                 fmt_money(split_cache.est_uncached_penalty, &usage.currency)
             ),
+        });
+    } else if split_cache.orchestrator_active {
+        findings.push(AuditFinding {
+            severity: "ok".into(),
+            code: "orchestrator_active".into(),
+            title: format!(
+                "Orchestrator planner + Hydrogen executor runs detected ({} handoff(s))",
+                split_cache.orchestrator_transitions
+            ),
+            detail: "Intentional Antigravity Orchestrator transitions are tracked separately and excluded from accidental split-cache alarms.".into(),
         });
     }
 
@@ -1791,5 +1832,150 @@ mod tests {
         let cli_line = reset_report.transport_summary_line().expect("summary line");
         assert!(cli_line.contains("4 errors"));
         assert!(cli_line.contains("63.0s"));
+    }
+
+    #[test]
+    fn orchestrator_transitions_emit_info_and_suppress_false_positive_split_cache_alarm() {
+        use crate::bench::ModelSwitchEvent;
+
+        let base_usage = UsageWindowReport {
+            window: "7d".into(),
+            currency: "USD".into(),
+            fx_rate: 1.0,
+            fx_source: "offline".into(),
+            fx_updated_at_ms: None,
+            available_currencies: BTreeMap::from([("USD".into(), 1.0)]),
+            total_turns: 6,
+            active_sessions: 2,
+            total_input_tokens: 60_000,
+            total_cache_read_tokens: 540_000,
+            total_output_tokens: 4_000,
+            total_tokens: 604_000,
+            cache_hit_ratio: 0.90,
+            attributed_tokens: 604_000,
+            unattributed_tokens: 0,
+            attributed_ratio: 1.0,
+            estimated_cost_usd: 0.4,
+            cache_saved_usd: 2.0,
+            estimated_cost: 0.4,
+            cache_saved: 2.0,
+            ledger_sessions_tracked: 2,
+            ledger_scan_ms: 1,
+            series: vec![],
+            models: vec![],
+        };
+
+        let mut parent = sample_session("orch-parent", 3, Some(45_000), 0);
+        parent.cache_break_turns = 0;
+        parent.split_stats = SessionSplitStats {
+            primary_model: Some("gemini-4-neon-xhigh".into()),
+            distinct_models: vec![
+                "gemini-4-neon-xhigh".into(),
+                "gemini-4-hydrogen-low".into(),
+            ],
+            model_switch_count: 0,
+            cross_family_switch_count: 0,
+            orchestrator_transition_count: 1,
+            orchestrator_active: true,
+            model_switches: vec![ModelSwitchEvent {
+                step_index: 5,
+                from_model: "gemini-4-neon".into(),
+                to_model: "gemini-4-hydrogen".into(),
+                from_raw_model: "gemini-4-neon-xhigh".into(),
+                to_raw_model: "gemini-4-hydrogen-low".into(),
+                same_family: false,
+                is_orchestrator_transition: true,
+                prev_cache_hit_ratio: 0.95,
+                post_cache_hit_ratio: 0.15,
+                cache_drop_ratio: 0.80,
+                uncached_input_tokens: 50_000,
+                prompt_tokens: 60_000,
+            }],
+            ..Default::default()
+        };
+
+        let mut child_exec = sample_session("orch-child", 2, None, 0);
+        child_exec.cache_break_turns = 0;
+        child_exec.split_stats = SessionSplitStats {
+            primary_model: Some("gemini-4-hydrogen-low".into()),
+            distinct_models: vec!["gemini-4-hydrogen-low".into()],
+            first_turn_input_tokens: 35_000,
+            first_turn_cache_read_tokens: 0,
+            steady_input_tokens: 5_000,
+            steady_cache_read_tokens: 80_000,
+            steady_turns: 3,
+            ..Default::default()
+        };
+
+        let mut roles = HashMap::new();
+        roles.insert(
+            "orch-parent".to_string(),
+            SessionRoleMeta {
+                is_subagent: false,
+                parent_conversation_id: None,
+            },
+        );
+        roles.insert(
+            "orch-child".to_string(),
+            SessionRoleMeta {
+                is_subagent: true,
+                parent_conversation_id: Some("orch-parent".into()),
+            },
+        );
+
+        let cfg = HyperConfig::default();
+        let report = build_audit_report_from_parts_with_roles(
+            7,
+            &[parent, child_exec],
+            &roles,
+            &base_usage,
+            vec![],
+            &cfg,
+        );
+        assert!(report.split_cache.orchestrator_active);
+        assert_eq!(report.split_cache.orchestrator_transitions, 2);
+        assert_eq!(report.split_cache.total_transitions, 0);
+        assert!(
+            !report.findings.iter().any(|f| f.code == "split_cache_drop"),
+            "intentional Orchestrator transitions must not emit split_cache_drop"
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.code == "orchestrator_active" && matches!(f.severity.as_str(), "ok" | "info")),
+            "expected informational orchestrator_active finding"
+        );
+
+        // Accidental Neon -> Carbon switch MUST still emit split_cache_drop.
+        let mut accidental = sample_session("acc-1", 3, Some(45_000), 0);
+        accidental.cache_break_turns = 0;
+        accidental.split_stats = SessionSplitStats {
+            primary_model: Some("gemini-4-neon-xhigh".into()),
+            distinct_models: vec![
+                "gemini-4-neon-xhigh".into(),
+                "gemini-4-carbon-medium".into(),
+            ],
+            model_switch_count: 1,
+            cross_family_switch_count: 1,
+            model_switches: vec![ModelSwitchEvent {
+                step_index: 5,
+                from_model: "gemini-4-neon".into(),
+                to_model: "gemini-4-carbon".into(),
+                from_raw_model: "gemini-4-neon-xhigh".into(),
+                to_raw_model: "gemini-4-carbon-medium".into(),
+                same_family: false,
+                is_orchestrator_transition: false,
+                prev_cache_hit_ratio: 0.95,
+                post_cache_hit_ratio: 0.05,
+                cache_drop_ratio: 0.90,
+                uncached_input_tokens: 90_000,
+                prompt_tokens: 95_000,
+            }],
+            ..Default::default()
+        };
+        let acc_report = build_audit_report_from_parts(7, &[accidental], &base_usage, vec![]);
+        assert!(!acc_report.split_cache.orchestrator_active);
+        assert!(acc_report.findings.iter().any(|f| f.code == "split_cache_drop"));
     }
 }

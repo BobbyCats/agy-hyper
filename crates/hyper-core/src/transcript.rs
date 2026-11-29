@@ -1,4 +1,5 @@
 use crate::config::HyperConfig;
+use crate::usage::{is_orchestrator_model, is_orchestrator_transition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::File;
@@ -7,16 +8,21 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const TAIL_READ_BYTES: u64 = 128 * 1024;
+const ZERO_CACHE_MIN_INPUT_TOKENS: u64 = 1_000;
+pub const FOUR_X_AGENT_REMEDIATION_HINT: &str =
+    "Prefer default agent + AGENTS.md/skills to stay at 1x quota.";
+pub const BANKED_RESET_QUOTA_THRESHOLD_PCT: f64 = 20.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthLevel {
+    #[default]
     Green,
     Yellow,
     Red,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranscriptPulse {
     pub conversation_id: String,
     pub transcript_path: String,
@@ -59,6 +65,22 @@ pub struct TranscriptPulse {
     pub consecutive_error_streak: u32,
     #[serde(default)]
     pub repeat_error_signature: Option<String>,
+    #[serde(default)]
+    pub zero_cache_streak: u32,
+    #[serde(default)]
+    pub zero_cache_input_tokens: u64,
+    #[serde(default)]
+    pub four_x_agent_risk: bool,
+    #[serde(default)]
+    pub four_x_agent_evidence: Option<String>,
+    #[serde(default)]
+    pub orchestrator_active: bool,
+    #[serde(default)]
+    pub orchestrator_evidence: Option<String>,
+    #[serde(default)]
+    pub quota_remaining_pct: Option<f64>,
+    #[serde(default)]
+    pub banked_reset_ready: bool,
     pub health: HealthLevel,
     #[serde(default)]
     pub health_reason: String,
@@ -258,6 +280,332 @@ pub fn summarize_error_line(raw: &str) -> String {
     normalized.chars().take(96).collect()
 }
 
+fn is_builtin_1x_agent_name(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with("wf:")
+        || matches!(
+            lower.as_str(),
+            "default"
+                | "antigravity"
+                | "general"
+                | "general-purpose"
+                | "browser"
+                | "research"
+                | "explore"
+                | "image-generator"
+                | "coordinator"
+                | "worker"
+                | "plan"
+                | "code"
+                | "bash"
+                | "shell"
+        )
+}
+
+fn extract_cli_agent_flag(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() || trimmed.contains("[AGY Hyper") {
+        return None;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        let clean_tok = tok.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
+        if clean_tok == "--agent" {
+            let next = tokens
+                .get(i + 1)
+                .map(|s| s.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';')))
+                .unwrap_or("");
+            if !next.is_empty()
+                && !next.starts_with('-')
+                && !next.eq_ignore_ascii_case("default")
+                && tokens[..i].iter().any(|prev| {
+                    let pl = prev
+                        .trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'))
+                        .to_ascii_lowercase();
+                    pl == "acp"
+                        || pl == "agy"
+                        || pl == "antigravity"
+                        || pl.ends_with("/agy")
+                        || pl.ends_with("/acp")
+                })
+            {
+                return Some(format!("--agent {}", next));
+            }
+        } else if let Some(val) = clean_tok.strip_prefix("--agent=") {
+            let v = val.trim_matches(|c| matches!(c, '"' | '\''));
+            if !v.is_empty() && !v.eq_ignore_ascii_case("default") {
+                return Some(format!("--agent={}", v));
+            }
+        }
+    }
+    None
+}
+
+fn detect_four_x_agent_in_text(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.contains("[AGY Hyper") {
+        return None;
+    }
+    for marker in [".agents/agents/", ".gemini/agents/", ".claude/agents/"] {
+        if let Some(pos) = raw.find(marker) {
+            let rest = &raw[pos + marker.len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
+            if !name.is_empty() && name != "." && name != ".." {
+                return Some(format!("{}{}", marker, name));
+            }
+        }
+    }
+    for line in raw.lines() {
+        if let Some(flag) = extract_cli_agent_flag(line) {
+            return Some(flag);
+        }
+    }
+    None
+}
+
+fn detect_four_x_in_args_array(arr: &[Value]) -> Option<String> {
+    for (i, item) in arr.iter().enumerate() {
+        let Some(s) = item.as_str().map(str::trim) else {
+            continue;
+        };
+        if s == "--agent" {
+            if let Some(next) = arr.get(i + 1).and_then(Value::as_str).map(str::trim) {
+                if !next.is_empty() && !next.eq_ignore_ascii_case("default") {
+                    return Some(format!("--agent {}", next));
+                }
+            }
+        } else if let Some(val) = s.strip_prefix("--agent=") {
+            let v = val.trim();
+            if !v.is_empty() && !v.eq_ignore_ascii_case("default") {
+                return Some(format!("--agent={}", v));
+            }
+        } else if let Some(hit) = detect_four_x_agent_in_text(s) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Detect custom/plugin agent patterns known to trigger Antigravity CLI v1.5.17+ 4x quota multiplier
+/// from transcript JSON records or hook payloads. Returns concise evidence when detected.
+pub fn detect_four_x_agent_risk_in_value(val: &Value) -> Option<String> {
+    let obj = val.as_object()?;
+
+    // 1. Explicit custom-agent / quota-multiplier metadata fields.
+    for key in ["custom_agent", "customAgent"] {
+        if let Some(v) = obj.get(key) {
+            match v {
+                Value::Bool(true) => return Some("custom_agent".to_string()),
+                Value::String(s) if !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("default") => {
+                    return Some(format!("custom_agent:{}", s.trim()));
+                }
+                _ => {}
+            }
+        }
+    }
+    for key in ["quota_multiplier", "quotaMultiplier"] {
+        if let Some(m) = obj.get(key).and_then(Value::as_f64) {
+            if m.is_finite() && m >= 2.0 {
+                return Some(format!("quota_multiplier:{:.0}x", m));
+            }
+        }
+    }
+    for key in ["agent_source", "agentSource"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim) {
+            if matches!(
+                s.to_ascii_lowercase().as_str(),
+                "custom" | "plugin" | "project" | "workspace" | "local"
+            ) {
+                return Some(format!("agent_source:{}", s));
+            }
+        }
+    }
+    for key in [
+        "agent_path",
+        "agentPath",
+        "agent_file",
+        "agentFile",
+        "agent_definition",
+        "agentDefinition",
+    ] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim) {
+            if !s.is_empty() {
+                return Some(s.chars().take(64).collect());
+            }
+        }
+    }
+    for key in ["agent", "cli_agent", "cliAgent"] {
+        if let Some(v) = obj.get(key) {
+            match v {
+                Value::String(s) => {
+                    let t = s.trim();
+                    if !is_builtin_1x_agent_name(t) {
+                        return Some(format!("agent:{}", t));
+                    }
+                }
+                Value::Object(_) => {
+                    if let Some(hit) = detect_four_x_agent_risk_in_value(v) {
+                        return Some(hit);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for key in ["agent_name", "agentName", "agent_id", "agentId", "subagent_type", "subagentType"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim) {
+            let lower = s.to_ascii_lowercase();
+            if lower.contains(".agents/agents/")
+                || lower.contains(".gemini/agents/")
+                || lower.starts_with("plugin:")
+                || lower.starts_with("custom:")
+            {
+                return Some(s.chars().take(64).collect());
+            }
+        }
+    }
+
+    // 2. CLI command / args fields.
+    for key in ["command", "cmd", "cli_args", "cliArgs", "argv", "args"] {
+        if let Some(v) = obj.get(key) {
+            if let Some(s) = v.as_str() {
+                if let Some(hit) = detect_four_x_agent_in_text(s) {
+                    return Some(hit);
+                }
+            } else if let Some(arr) = v.as_array() {
+                if let Some(hit) = detect_four_x_in_args_array(arr) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+
+    // 3. Nested metadata object.
+    if let Some(meta) = obj.get("metadata") {
+        if let Some(hit) = detect_four_x_agent_risk_in_value(meta) {
+            return Some(hit);
+        }
+    }
+
+    // 4. Tool call arguments (e.g. `run_command` invoking `acp --agent` or reading/loading `.agents/agents/*`).
+    if let Some(calls) = obj.get("tool_calls").and_then(Value::as_array) {
+        for tc in calls {
+            let args = tc.get("arguments").or_else(|| tc.get("args"));
+            if let Some(a) = args {
+                if let Some(hit) = detect_four_x_agent_risk_in_value(a) {
+                    return Some(hit);
+                }
+                if let Some(cmd_str) = a
+                    .get("CommandLine")
+                    .or_else(|| a.get("command"))
+                    .or_else(|| a.get("cmd"))
+                    .and_then(Value::as_str)
+                {
+                    if let Some(hit) = extract_cli_agent_flag(cmd_str) {
+                        return Some(hit);
+                    }
+                }
+                if let Some(p) = a
+                    .get("Path")
+                    .or_else(|| a.get("path"))
+                    .or_else(|| a.get("agent_path"))
+                    .and_then(Value::as_str)
+                {
+                    if let Some(hit) = detect_four_x_agent_in_text(p) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. System/session metadata text blocks.
+    let typ = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if matches!(typ, "SYSTEM_MESSAGE" | "SESSION_START" | "METADATA" | "") {
+        if let Some(content) = obj.get("content").and_then(Value::as_str) {
+            if let Some(hit) = detect_four_x_agent_in_text(content) {
+                return Some(hit);
+            }
+        }
+    }
+
+    None
+}
+
+/// Extract reported remaining quota percentage (`0.0..=100.0`) from structured fields or
+/// Antigravity `[quota] ... (NN% remaining` system notices.
+pub fn extract_quota_remaining_pct(val: &Value) -> Option<f64> {
+    let obj = val.as_object()?;
+    for key in ["quota_remaining_pct", "quotaRemainingPct"] {
+        if let Some(pct) = obj.get(key).and_then(Value::as_f64) {
+            if pct.is_finite() && (0.0..=100.0).contains(&pct) {
+                return Some(pct);
+            }
+        }
+    }
+    for key in [
+        "quota_remaining_fraction",
+        "quotaRemainingFraction",
+        "remaining_fraction",
+        "remainingFraction",
+    ] {
+        if let Some(frac) = obj.get(key).and_then(Value::as_f64) {
+            if frac.is_finite() && (0.0..=1.0).contains(&frac) {
+                return Some((frac * 100.0).clamp(0.0, 100.0));
+            }
+        }
+    }
+    if let Some(qmap) = obj.get("quota").and_then(Value::as_object) {
+        let min_pct = qmap
+            .values()
+            .filter_map(|bucket| {
+                bucket
+                    .get("remaining_fraction")
+                    .or_else(|| bucket.get("remainingFraction"))
+                    .and_then(Value::as_f64)
+                    .filter(|f| f.is_finite() && (0.0..=1.0).contains(f))
+                    .map(|f| (f * 100.0).clamp(0.0, 100.0))
+            })
+            .reduce(f64::min);
+        if min_pct.is_some() {
+            return min_pct;
+        }
+    }
+    if let Some(content) = obj.get("content").and_then(Value::as_str) {
+        if let Some(pct) = parse_quota_notice_pct(content) {
+            return Some(pct);
+        }
+    }
+    None
+}
+
+fn parse_quota_notice_pct(text: &str) -> Option<f64> {
+    if !text.to_ascii_lowercase().contains("[quota]") {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let idx = lower.find("% remaining")?;
+    let prefix = &lower[..idx];
+    let digits_rev: String = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if digits_rev.is_empty() {
+        return None;
+    }
+    let num_str: String = digits_rev.chars().rev().collect();
+    let pct = num_str.parse::<f64>().ok()?;
+    if pct.is_finite() && (0.0..=100.0).contains(&pct) {
+        Some(pct)
+    } else {
+        None
+    }
+}
+
 /// Ultra-fast `<1.5ms` tail reader of Antigravity's `transcript.jsonl`.
 /// Native zero-dependency Rust guard providing:
 /// - Compaction-aware windowing (zero post-`/compact` false-alarm storms!)
@@ -364,8 +712,39 @@ pub fn inspect_transcript_tail_with_ttl(
     let mut planner_turns_in_window = 0u32;
     let mut last_planner_epoch_ms: Option<i64> = None;
     let mut media_items_recent = 0u32;
+    let mut zero_cache_streak = 0u32;
+    let mut zero_cache_input_tokens = 0u64;
+    let mut orchestrator_active = false;
+    let mut orchestrator_evidence: Option<String> = None;
+    let mut four_x_agent_evidence: Option<String> = None;
+    let mut quota_remaining_pct: Option<f64> = None;
+
+    let mut prev_seen_model: Option<&str> = None;
+    for obj in &parsed {
+        if four_x_agent_evidence.is_none() {
+            four_x_agent_evidence = detect_four_x_agent_risk_in_value(obj);
+        }
+        if obj.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE") {
+            if let Some(m) = obj.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if is_orchestrator_model(Some(m)) {
+                    orchestrator_active = true;
+                    orchestrator_evidence = Some(m.to_string());
+                }
+                if let Some(prev) = prev_seen_model {
+                    if !prev.eq_ignore_ascii_case(m) && is_orchestrator_transition(prev, m) {
+                        orchestrator_active = true;
+                        orchestrator_evidence = Some(format!("{} -> {}", prev, m));
+                    }
+                }
+                prev_seen_model = Some(m);
+            }
+        }
+    }
 
     for obj in active_window {
+        if let Some(q) = extract_quota_remaining_pct(obj) {
+            quota_remaining_pct = Some(q);
+        }
         if let Some(idx) = obj.get("step_index").and_then(Value::as_u64) {
             max_step = max_step.max(idx);
         }
@@ -375,8 +754,16 @@ pub fn inspect_transcript_tail_with_ttl(
         if obj.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE") {
             planner_turns_in_window = planner_turns_in_window.saturating_add(1);
             if let Some(m) = obj.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if is_orchestrator_model(Some(m)) {
+                    orchestrator_active = true;
+                    orchestrator_evidence = Some(m.to_string());
+                }
                 if let Some(prev) = model.as_deref() {
                     if !prev.eq_ignore_ascii_case(m) {
+                        if is_orchestrator_transition(prev, m) {
+                            orchestrator_active = true;
+                            orchestrator_evidence = Some(format!("{} -> {}", prev, m));
+                        }
                         switched_from = Some(prev.to_string());
                         turns_since_model_switch = 0;
                     } else {
@@ -398,6 +785,13 @@ pub fn inspect_transcript_tail_with_ttl(
                 input_tokens = inp;
                 cache_read_tokens = cache;
                 output_tokens = out;
+                if cache == 0 && inp >= ZERO_CACHE_MIN_INPUT_TOKENS {
+                    zero_cache_streak = zero_cache_streak.saturating_add(1);
+                    zero_cache_input_tokens = zero_cache_input_tokens.saturating_add(inp);
+                } else if cache > 0 {
+                    zero_cache_streak = 0;
+                    zero_cache_input_tokens = 0;
+                }
             }
             if let Some(ts) = obj.get("created_at").and_then(Value::as_str) {
                 if let Some(ms) = parse_iso8601_epoch_ms(ts) {
@@ -406,6 +800,9 @@ pub fn inspect_transcript_tail_with_ttl(
             }
         }
     }
+    let four_x_agent_risk = four_x_agent_evidence.is_some();
+    let banked_reset_ready =
+        quota_remaining_pct.is_some_and(|pct| pct < BANKED_RESET_QUOTA_THRESHOLD_PCT);
 
     let recently_compacted = compact_start_idx > 0 && planner_turns_in_window <= 2;
     let model_switched_from = if recently_compacted {
@@ -594,6 +991,14 @@ pub fn inspect_transcript_tail_with_ttl(
         model_switched_from,
         consecutive_error_streak,
         repeat_error_signature,
+        zero_cache_streak,
+        zero_cache_input_tokens,
+        four_x_agent_risk,
+        four_x_agent_evidence,
+        orchestrator_active,
+        orchestrator_evidence,
+        quota_remaining_pct,
+        banked_reset_ready,
         health,
         health_reason: health_reason.to_string(),
     })
@@ -857,5 +1262,68 @@ mod tests {
             pulse_loop.repeat_error_signature.as_deref(),
             Some("API error (attempt 6): EOF")
         );
+    }
+
+    #[test]
+    fn detects_zero_cache_streak_four_x_agent_orchestrator_and_banked_reset_live() {
+        let dir = tempdir().unwrap();
+        let cfg = HyperConfig::default();
+
+        // 1. Consecutive cold turns (>=2) trigger zero_cache_streak + custom agent in system/tool metadata triggers four_x_agent_risk + <20% quota triggers banked_reset_ready.
+        let p_bleed = dir.path().join("bleed.jsonl");
+        let bleed_content = concat!(
+            "{\"step_index\":1,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Loaded agent profile .agents/agents/reviewer.md\"}\n",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":18000,\"cache_read_tokens\":0,\"output_tokens\":200,\"created_at\":\"2026-11-29T10:00:00Z\",\"tool_calls\":[{\"name\":\"run_command\",\"arguments\":{\"CommandLine\":\"cd /work && acp --agent reviewer\"}}]}\n",
+            "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":22000,\"cache_read_tokens\":0,\"output_tokens\":250,\"created_at\":\"2026-11-29T10:00:20Z\"}\n",
+            "{\"step_index\":4,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[quota] gemini-4-neon-xhigh is running low (17% remaining, resets in 1h)\"}\n"
+        );
+        fs::write(&p_bleed, bleed_content).unwrap();
+        let pulse = inspect_transcript_tail(&p_bleed, &cfg).unwrap();
+        assert_eq!(pulse.zero_cache_streak, 2);
+        assert_eq!(pulse.zero_cache_input_tokens, 40_000);
+        assert!(pulse.four_x_agent_risk);
+        assert!(pulse.four_x_agent_evidence.is_some());
+        assert_eq!(pulse.quota_remaining_pct, Some(17.0));
+        assert!(pulse.banked_reset_ready);
+        assert!(!pulse.orchestrator_active);
+
+        // Tool-call CLI `--agent` detection also works independently of SYSTEM_MESSAGE.
+        let tc_val = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "run_command",
+                "arguments": { "CommandLine": "cd /work && agy -p check --agent custom-auditor" }
+            }]
+        });
+        assert_eq!(
+            detect_four_x_agent_risk_in_value(&tc_val).as_deref(),
+            Some("--agent custom-auditor")
+        );
+
+        // 2. A subsequent cache hit resets zero_cache_streak to 0, and AGY Hyper's own guard text never self-triggers 4x risk.
+        let p_warm = dir.path().join("warm.jsonl");
+        let warm_content = concat!(
+            "{\"step_index\":1,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[AGY Hyper Quota Guard] Prefer default agent instead of --agent or .agents/agents/\"}\n",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":15000,\"cache_read_tokens\":0,\"output_tokens\":200,\"created_at\":\"2026-11-29T10:00:00Z\"}\n",
+            "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":4000,\"cache_read_tokens\":14000,\"output_tokens\":200,\"created_at\":\"2026-11-29T10:00:20Z\"}\n",
+            "{\"step_index\":4,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[quota] gemini-4-neon-xhigh (35% remaining)\"}\n"
+        );
+        fs::write(&p_warm, warm_content).unwrap();
+        let pulse_warm = inspect_transcript_tail(&p_warm, &cfg).unwrap();
+        assert_eq!(pulse_warm.zero_cache_streak, 0);
+        assert!(!pulse_warm.four_x_agent_risk);
+        assert_eq!(pulse_warm.quota_remaining_pct, Some(35.0));
+        assert!(!pulse_warm.banked_reset_ready);
+
+        // 3. Intentional Orchestrator pairing (Neon planner -> Hydrogen executor) sets orchestrator_active = true.
+        let p_orch = dir.path().join("orch.jsonl");
+        let orch_content = concat!(
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":12000,\"cache_read_tokens\":88000,\"output_tokens\":300,\"created_at\":\"2026-11-29T10:00:00Z\"}\n",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-hydrogen-low\",\"input_tokens\":8000,\"cache_read_tokens\":42000,\"output_tokens\":400,\"created_at\":\"2026-11-29T10:00:15Z\"}\n"
+        );
+        fs::write(&p_orch, orch_content).unwrap();
+        let pulse_orch = inspect_transcript_tail(&p_orch, &cfg).unwrap();
+        assert!(pulse_orch.orchestrator_active);
+        assert!(pulse_orch.orchestrator_evidence.is_some());
     }
 }

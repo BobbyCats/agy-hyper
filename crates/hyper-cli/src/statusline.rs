@@ -1,6 +1,10 @@
 use anyhow::{anyhow, Result};
 use hyper_core::config::HyperConfig;
-use hyper_core::transcript::{inspect_transcript_tail, resolve_transcript_path, HealthLevel};
+use hyper_core::transcript::{
+    detect_four_x_agent_risk_in_value, inspect_transcript_tail, resolve_transcript_path,
+    HealthLevel, BANKED_RESET_QUOTA_THRESHOLD_PCT,
+};
+use hyper_core::usage::is_orchestrator_model;
 use hyper_daemon::client::send_request_with_timeout;
 use hyper_daemon::protocol::{DaemonRequest, DaemonResponse, StatuslinePulseResponse};
 use serde::{Deserialize, Serialize};
@@ -76,6 +80,10 @@ pub struct CliStatusInput {
     pub agent_state: Option<String>,
     pub subagents: Option<Value>,
     pub cost: Option<CliCostInfo>,
+    pub agent: Option<Value>,
+    pub agent_name: Option<String>,
+    pub custom_agent: Option<bool>,
+    pub quota_multiplier: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -99,6 +107,10 @@ struct StatuslineJsonOutput {
     cost_usd: Option<f64>,
     consecutive_error_streak: u32,
     unhealthy_subagents: usize,
+    zero_cache_streak: u32,
+    four_x_agent_risk: bool,
+    orchestrator_active: bool,
+    banked_reset_ready: bool,
     health: String,
 }
 
@@ -127,6 +139,7 @@ fn fetch_daemon_or_tail_pulse(input: &CliStatusInput) -> Option<StatuslinePulseR
             conversation_id: conv_id.clone(),
             transcript_path: input.transcript_path.clone(),
             model: model_hint.clone(),
+            quota_remaining_pct: lowest_quota_pct(input),
         },
         35,
     ) {
@@ -160,6 +173,10 @@ fn fetch_daemon_or_tail_pulse(input: &CliStatusInput) -> Option<StatuslinePulseR
         effective_tps: 0.0,
         hyper_adoption_ratio: 0.0,
         total_turns: 0,
+        zero_cache_streak: tp.zero_cache_streak,
+        four_x_agent_risk: tp.four_x_agent_risk,
+        orchestrator_active: tp.orchestrator_active,
+        quota_remaining_pct: tp.quota_remaining_pct,
     })
 }
 
@@ -173,6 +190,9 @@ fn short_model_name(input: &CliStatusInput, pulse: Option<&StatuslinePulseRespon
     let cleaned = raw
         .trim()
         .trim_start_matches("models/")
+        .replace("gemini-pro-orchestrator-argon", "Orch-Argon")
+        .replace("gemini-pro-orchestrator-neon", "Orch-Neon")
+        .replace("gemini-pro-orchestrator", "Orch-Pro")
         .replace("gemini-4-", "G4-")
         .replace("claude-", "Claude ");
     let mut s: String = cleaned.chars().take(24).collect();
@@ -342,6 +362,20 @@ fn colorize(text: &str, code: &str, use_color: bool) -> String {
     }
 }
 
+fn input_has_four_x_agent_risk(input: &CliStatusInput) -> bool {
+    if input.custom_agent == Some(true) {
+        return true;
+    }
+    if input.quota_multiplier.is_some_and(|m| m.is_finite() && m >= 2.0) {
+        return true;
+    }
+    let probe = json!({
+        "agent": input.agent,
+        "agent_name": input.agent_name,
+    });
+    detect_four_x_agent_risk_in_value(&probe).is_some()
+}
+
 pub fn render_statusline(
     input: &CliStatusInput,
     pulse: Option<&StatuslinePulseResponse>,
@@ -353,7 +387,7 @@ pub fn render_statusline(
     let project = project_label(input);
     let (ctx_tokens, ctx_limit, ctx_pct) = resolve_context_metrics(input, pulse);
     let cache_hit = resolve_cache_hit(input, pulse);
-    let quota_pct = lowest_quota_pct(input);
+    let quota_pct = lowest_quota_pct(input).or_else(|| pulse.and_then(|p| p.quota_remaining_pct));
     let cost_usd = input
         .cost
         .as_ref()
@@ -369,6 +403,17 @@ pub fn render_statusline(
     let is_cold = pulse.map(|p| p.cache_is_cold).unwrap_or(false);
     let err_streak = pulse.map(|p| p.consecutive_error_streak).unwrap_or(0);
     let unhealthy_subs = pulse.map(|p| p.unhealthy_subagents).unwrap_or(0);
+    let zero_cache_streak = pulse.map(|p| p.zero_cache_streak).unwrap_or(0);
+    let four_x_agent_risk =
+        pulse.is_some_and(|p| p.four_x_agent_risk) || input_has_four_x_agent_risk(input);
+    let input_model_id = input
+        .model
+        .as_ref()
+        .and_then(|m| m.id.as_deref().or(m.display_name.as_deref()));
+    let orchestrator_active =
+        pulse.is_some_and(|p| p.orchestrator_active) || is_orchestrator_model(input_model_id);
+    let banked_reset_ready =
+        quota_pct.is_some_and(|q| q.is_finite() && q < BANKED_RESET_QUOTA_THRESHOLD_PCT);
     let health = pulse.map(|p| p.health).unwrap_or(HealthLevel::Green);
 
     // Antigravity CLI `title` requires plain single-line text without ANSI escape codes.
@@ -398,6 +443,15 @@ pub fn render_statusline(
         if err_streak >= 2 {
             parts.push(format!("loopx{}", err_streak));
         }
+        if zero_cache_streak >= 2 {
+            parts.push(format!("0-cachex{}", zero_cache_streak));
+        }
+        if four_x_agent_risk {
+            parts.push("4x-agent".to_string());
+        }
+        if banked_reset_ready {
+            parts.push("reset-ready".to_string());
+        }
         if unhealthy_subs > 0 {
             parts.push(format!("⚠{} sub", unhealthy_subs));
         }
@@ -425,6 +479,10 @@ pub fn render_statusline(
             cost_usd,
             consecutive_error_streak: err_streak,
             unhealthy_subagents: unhealthy_subs,
+            zero_cache_streak,
+            four_x_agent_risk,
+            orchestrator_active,
+            banked_reset_ready,
             health: format!("{:?}", health).to_ascii_lowercase(),
         };
         return serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
@@ -495,6 +553,19 @@ pub fn render_statusline(
         if subs > 0 {
             line1.push(colorize(&format!("{} sub", subs), "35", use_color));
         }
+        if orchestrator_active {
+            line1.push(colorize("orch", "36", use_color));
+        }
+        if zero_cache_streak >= 2 {
+            line1.push(colorize(
+                &format!("⚠ 0-cache×{}", zero_cache_streak),
+                "1;31",
+                use_color,
+            ));
+        }
+        if four_x_agent_risk {
+            line1.push(colorize("⚠ 4x-agent", "1;33", use_color));
+        }
         if err_streak >= 2 {
             line1.push(colorize(&format!("⚠ loop×{}", err_streak), "1;31", use_color));
         }
@@ -520,6 +591,9 @@ pub fn render_statusline(
             let qc = if q < 15.0 { "31" } else if q < 35.0 { "33" } else { "32" };
             line2.push(colorize(&format!("quota {:.0}%", q), qc, use_color));
         }
+        if banked_reset_ready {
+            line2.push(colorize("banked-reset ready", "36", use_color));
+        }
         if let Some(usd) = cost_usd {
             line2.push(format!("${:.2}", usd));
         }
@@ -530,7 +604,7 @@ pub fn render_statusline(
         return format!("{}\n  {}", line1.join(&sep), line2.join(&sep));
     }
 
-    // Default `compact` single-line layout.
+    // Default `compact` single-line layout (normal stays concise; alerts appear only when active).
     let mut segs = vec![head, ctx_str, cache_str];
     if let Some(p) = pulse.filter(|p| p.median_turn_ms > 0) {
         segs.push(format!("P50 {:.1}s", p.median_turn_ms as f64 / 1000.0));
@@ -547,6 +621,22 @@ pub fn render_statusline(
     }
     if let Some(usd) = cost_usd {
         segs.push(format!("${:.2}", usd));
+    }
+    if orchestrator_active {
+        segs.push(colorize("orch", "36", use_color));
+    }
+    if banked_reset_ready {
+        segs.push(colorize("reset-ready", "36", use_color));
+    }
+    if zero_cache_streak >= 2 {
+        segs.push(colorize(
+            &format!("⚠ 0-cache×{}", zero_cache_streak),
+            "1;31",
+            use_color,
+        ));
+    }
+    if four_x_agent_risk {
+        segs.push(colorize("⚠ 4x-agent", "1;33", use_color));
     }
     if err_streak >= 2 {
         segs.push(colorize(&format!("⚠ loop×{}", err_streak), "1;31", use_color));
@@ -707,6 +797,10 @@ mod tests {
             effective_tps: 58.2,
             hyper_adoption_ratio: 0.81,
             total_turns: 12,
+            zero_cache_streak: 0,
+            four_x_agent_risk: false,
+            orchestrator_active: false,
+            quota_remaining_pct: None,
         }
     }
 
@@ -751,5 +845,58 @@ mod tests {
         let title = render_statusline(&empty, None, "compact", true, false);
         assert!(!title.is_empty());
         assert!(!title.contains('\n'));
+    }
+
+    #[test]
+    fn surfaces_abnormal_quota_alerts_and_keeps_healthy_statusline_compact() {
+        let healthy_in = sample_cli_input();
+        let healthy_pulse = sample_pulse();
+        let healthy_compact =
+            render_statusline(&healthy_in, Some(&healthy_pulse), "compact", false, false);
+        assert!(!healthy_compact.contains("0-cache"));
+        assert!(!healthy_compact.contains("4x-agent"));
+        assert!(!healthy_compact.contains("reset-ready"));
+        assert!(!healthy_compact.contains("orch"));
+
+        let abnormal_in: CliStatusInput = serde_json::from_value(json!({
+            "cwd": "/work/agy-hyper",
+            "conversation_id": "conv-alert-1",
+            "model": { "id": "gemini-pro-orchestrator-argon", "display_name": "gemini-pro-orchestrator-argon" },
+            "workspace": { "project_dir": "/work/agy-hyper" },
+            "quota": { "gemini": { "remaining_fraction": 0.14 } },
+            "agent_state": "working"
+        }))
+        .unwrap();
+        let mut abnormal_pulse = sample_pulse();
+        abnormal_pulse.zero_cache_streak = 3;
+        abnormal_pulse.four_x_agent_risk = true;
+        abnormal_pulse.orchestrator_active = true;
+        abnormal_pulse.quota_remaining_pct = Some(14.0);
+
+        let compact =
+            render_statusline(&abnormal_in, Some(&abnormal_pulse), "compact", false, false);
+        assert!(compact.contains("Orch-Argon"), "got: {}", compact);
+        assert!(compact.contains("orch"), "got: {}", compact);
+        assert!(compact.contains("0-cache×3"), "got: {}", compact);
+        assert!(compact.contains("4x-agent"), "got: {}", compact);
+        assert!(compact.contains("reset-ready"), "got: {}", compact);
+
+        let title =
+            render_statusline(&abnormal_in, Some(&abnormal_pulse), "compact", true, false);
+        assert!(!title.contains('\x1b'));
+        assert!(title.contains("0-cache") || title.contains("4x-agent"));
+
+        let json_out: Value = serde_json::from_str(&render_statusline(
+            &abnormal_in,
+            Some(&abnormal_pulse),
+            "json",
+            false,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(json_out["zero_cache_streak"], 3);
+        assert_eq!(json_out["four_x_agent_risk"], true);
+        assert_eq!(json_out["orchestrator_active"], true);
+        assert_eq!(json_out["banked_reset_ready"], true);
     }
 }

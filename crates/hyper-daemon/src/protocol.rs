@@ -1,6 +1,7 @@
 use hyper_core::bench::SessionBenchmark;
 use hyper_core::config::HyperConfig;
 use hyper_core::context_pack::ContextPackRequest;
+pub use hyper_core::radar::{RadarAttentionItem, RadarCompactSummary};
 use hyper_core::sessions::SessionSummary;
 use hyper_core::transcript::{HealthLevel, TranscriptPulse};
 use hyper_core::update::UpdateState;
@@ -74,6 +75,8 @@ pub enum DaemonRequest {
         transcript_path: Option<String>,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        quota_remaining_pct: Option<f64>,
     },
     CacheTtlReport {
         #[serde(default)]
@@ -114,6 +117,8 @@ pub enum DaemonRequest {
         tx_id: String,
         #[serde(default)]
         force: bool,
+        #[serde(default)]
+        preflight: bool,
     },
     InspectTxDiff {
         tx_id: String,
@@ -363,6 +368,20 @@ pub struct SessionTreeSummary {
     pub subagents: Vec<SubagentSnapshot>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaAlert {
+    pub code: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default)]
+    pub action_hint: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub metric_value: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CockpitSnapshot {
     pub engine: EngineStatus,
@@ -382,6 +401,12 @@ pub struct CockpitSnapshot {
     pub recent_events: Vec<AuditEvent>,
     #[serde(default)]
     pub update_state: Option<UpdateState>,
+    #[serde(default)]
+    pub quota_alerts: Vec<QuotaAlert>,
+    #[serde(default)]
+    pub orchestrator_active: bool,
+    #[serde(default)]
+    pub radar_summary: Option<RadarCompactSummary>,
 }
 
 /// Ultra-lightweight lock-free payload for Antigravity CLI `statusLine` / `title` (`<2ms`).
@@ -406,6 +431,14 @@ pub struct StatuslinePulseResponse {
     pub effective_tps: f64,
     pub hyper_adoption_ratio: f64,
     pub total_turns: usize,
+    #[serde(default)]
+    pub zero_cache_streak: u32,
+    #[serde(default)]
+    pub four_x_agent_risk: bool,
+    #[serde(default)]
+    pub orchestrator_active: bool,
+    #[serde(default)]
+    pub quota_remaining_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
