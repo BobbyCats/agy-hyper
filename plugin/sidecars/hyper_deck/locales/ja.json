@@ -400,6 +400,22 @@
     "age_s": "{{n}}秒前",
     "age_m": "{{n}}分前",
     "age_h": "{{n}}時間前",
-    "age_d": "{{n}}日前"
+    "age_d": "{{n}}日前",
+    "orchestrator_badge": "オーケストレータ",
+    "alert_critical_tag": "重大",
+    "alert_warning_tag": "注意",
+    "alert_more": "他 {{count}} 件"
+  },
+  "alerts": {
+    "orchestrator_badge": "オーケストレータ",
+    "orchestrator_tip": "意図的なマルチモデル編排モードで実行中（切替による誤警報を抑止）",
+    "code_zero_cache_streak": "キャッシュ連続未命中",
+    "code_four_x_agent_risk": "4倍枠消費リスク",
+    "code_banked_reset_ready": "<20% 備蓄リセット可",
+    "code_split_cache_drop": "切替キャッシュ低下",
+    "code_orchestrator_active": "編排実行中",
+    "code_default": "テレメトリ警告",
+    "micro_xray_label": "コンテキスト内訳",
+    "copy_compact_btn": "/compact コピー"
   }
 }

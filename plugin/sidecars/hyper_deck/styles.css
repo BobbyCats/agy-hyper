@@ -23,12 +23,19 @@
 
   /* Semantic telemetry hues */
   --indigo: #6366f1;
+  --indigo-soft: rgba(99, 102, 241, 0.12);
   --ok: #10b981;
   --ok-soft: rgba(16, 185, 129, 0.12);
   --warn: #d97706;
   --warn-soft: rgba(217, 119, 6, 0.13);
   --err: #e11d48;
   --err-soft: rgba(225, 29, 72, 0.12);
+
+  --tooltip-bg: #0f172a;
+  --tooltip-fg: #f8fafc;
+  --tooltip-border: rgba(248, 250, 252, 0.14);
+  --tooltip-shadow: 0 8px 22px rgba(15, 23, 42, 0.24);
+  --menu-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
 
   --radius: 10px;
   --font-sans: var(--font-family, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans", system-ui, sans-serif);
@@ -51,12 +58,19 @@
   --accent-soft: rgba(56, 189, 248, 0.13);
 
   --indigo: #818cf8;
+  --indigo-soft: rgba(129, 140, 248, 0.15);
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.14);
   --warn: #fbbf24;
   --warn-soft: rgba(251, 191, 36, 0.14);
   --err: #fb7185;
   --err-soft: rgba(251, 113, 133, 0.15);
+
+  --tooltip-bg: #171e2d;
+  --tooltip-fg: #f1f5f9;
+  --tooltip-border: rgba(148, 163, 184, 0.24);
+  --tooltip-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  --menu-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
 }
 
 *, *::before, *::after {
@@ -93,7 +107,7 @@ html, body {
   overflow-x: hidden;
 }
 
-button, select, input {
+button, input {
   font-family: inherit;
   color: inherit;
 }
@@ -105,7 +119,7 @@ button {
   border: none;
 }
 
-button:focus-visible, select:focus-visible, input:focus-visible {
+button:focus-visible, input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -306,7 +320,8 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   border-radius: 8px;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
+  position: relative;
 }
 
 /* Release Update Banner Strip */
@@ -369,14 +384,194 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   width: 0;
   min-width: 0;
   max-width: 100%;
-  border: none;
-  background: transparent;
+}
+
+/* Custom Accessible Dropdown (replaces native <select>) */
+.hselect {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.hselect-trigger {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--fg);
+  background: transparent;
+  border-radius: 6px;
+  padding: 2px 4px;
   cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.hselect-trigger:hover {
+  background: var(--hover);
+}
+.hselect-label {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  text-align: left;
+}
+.hselect-caret {
+  color: var(--fg-muted);
+  flex-shrink: 0;
+  transition: transform 140ms ease;
+}
+.hselect.open .hselect-caret {
+  transform: rotate(180deg);
+}
+
+.hselect-menu {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: var(--menu-shadow);
+  overflow-y: auto;
+  outline: none;
+}
+
+.hselect-opt {
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+.hselect-opt:hover,
+.hselect-opt.focused {
+  background: var(--hover);
+}
+.hselect-opt.selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+/* Custom Floating Tooltip (replaces native title= browser chrome) */
+.hyper-tooltip {
+  position: fixed;
+  z-index: 160;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--tooltip-border);
+  box-shadow: var(--tooltip-shadow);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.38;
+  max-width: 280px;
+  white-space: pre-line;
+  word-break: break-word;
+  pointer-events: none;
+}
+
+/* Auto-Surfacing Real-Time Quota Alert Strip */
+.quota-alerts-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quota-alert-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.quota-alert-row.err {
+  border-color: color-mix(in srgb, var(--err) 42%, var(--line));
+  background: color-mix(in srgb, var(--err) 8%, var(--surface));
+}
+.quota-alert-row.warn {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+.quota-alert-row.info {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+.quota-alert-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.quota-alert-head {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.quota-alert-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--fg);
+}
+.quota-alert-detail {
+  font-size: 11px;
+  color: var(--fg-muted);
+  line-height: 1.38;
+}
+.quota-alert-hint {
+  font-size: 10.5px;
+  color: var(--fg);
+  opacity: 0.9;
+}
+
+/* Chart-First Context Category Micro-Bar in Simple Mode */
+.simple-xray-strip {
+  padding: 0 13px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.simple-xray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+.simple-xray-lbl {
+  font-weight: 600;
+}
+.simple-xray-top {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.xray-bar.micro {
+  height: 6px;
 }
 
 .status-pill {
@@ -398,6 +593,15 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .status-pill.err {
   background: var(--err-soft);
   color: var(--err);
+}
+.status-pill.info {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.status-pill.indigo {
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  border: 1px solid color-mix(in srgb, var(--indigo) 34%, transparent);
 }
 .status-pill.muted {
   background: var(--track);
@@ -1370,6 +1574,9 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 }
 
 .ccy-select {
+  flex-shrink: 0;
+}
+.ccy-select .hselect-trigger {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--fg);
@@ -1377,9 +1584,16 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
-  padding: 2px 5px;
-  cursor: pointer;
-  flex-shrink: 0;
+  padding: 2px 6px;
+  gap: 3px;
+}
+.ccy-select .hselect-trigger:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ccy-select .hselect-opt {
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 /* Usage Ledger Tab (Pro Mode) */

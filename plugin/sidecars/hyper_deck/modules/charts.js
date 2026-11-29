@@ -1,6 +1,6 @@
 (() => {
   const root = (window.HyperDeck = window.HyperDeck || {});
-  const { $, escapeHtml, fmtCurrency, fmtSec, fmtTokens, isDark, palette, renderBreakdown, t } = root.api;
+  const { $, escapeHtml, fmtCurrency, fmtSec, fmtTokens, isDark, palette, renderBreakdown, setTip, t } = root.api;
 
   const charts = { hero: null, waterfall: null, ctxPro: null, usage: null };
 
@@ -70,7 +70,7 @@
     if (heroTab === 'context') {
       $('hero-chart-title').textContent = t('hero.tab_context');
       $('hero-chart-meta').textContent = `${(totalTok / 1000).toFixed(1)}k / ${redK}k`;
-      $('hero-chart-meta').title = t('hero.watermark_basis', { yellow: yellowK, red: redK, cliff: cliffK });
+      setTip($('hero-chart-meta'), t('hero.watermark_basis', { yellow: yellowK, red: redK, cliff: cliffK }));
       const totalsK = turns.map((x) => Math.round(((x.input_tokens + x.cache_read_tokens) / 1000) * 10) / 10);
       const maxY = Math.max(redK + 20, totalsK.length ? Math.max(...totalsK) + 15 : 0, 60);
 
@@ -137,6 +137,7 @@
       const bench = snap.benchmark || {};
       $('hero-chart-title').textContent = t('hero.tab_latency');
       $('hero-chart-meta').textContent = bench.median_turn_ms ? fmtSec(bench.median_turn_ms) : '—';
+      setTip($('hero-chart-meta'), '');
       const avgLlm = turns.length ? turns.reduce((a, b) => a + (b.llm_inference_ms || 0), 0) / turns.length : 0;
       const avgTool = turns.length ? turns.reduce((a, b) => a + (b.tool_exec_ms || 0), 0) / turns.length : 0;
 
@@ -239,6 +240,7 @@
       $('hero-chart-meta').textContent = sessHitPct !== null
         ? t('hero.cache_meta_dual', { step: hitPct, avg: sessHitPct })
         : `${hitPct}%`;
+      setTip($('hero-chart-meta'), '');
       const hitSeries = turns.map((x) => {
         const tot = x.input_tokens + x.cache_read_tokens;
         return tot > 0 ? Math.round((x.cache_read_tokens / tot) * 100) : 0;
@@ -310,6 +312,7 @@
 
     $('hero-chart-title').textContent = t('hero.tab_saved');
     $('hero-chart-meta').textContent = t('hero.turns_unit', { count: turnsSaved });
+    setTip($('hero-chart-meta'), '');
     const hyperCounts = turns.map((x) => (x.used_hyper_tools ? Math.max(1, x.tool_calls || 1) : 0));
     const stdCounts = turns.map((x) => (x.used_hyper_tools ? 0 : x.tool_calls || 0));
 

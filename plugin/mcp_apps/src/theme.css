@@ -13,13 +13,15 @@
   --fg-subtle: var(--color-text-tertiary, #64748b);
   --fg-inverse: var(--color-text-inverse, #ffffff);
   --bg-inverse: var(--color-background-inverse, #0f172a);
+  --fg-on-danger: #ffffff;
 
   --accent: var(--color-text-info, #0284c7);
   --accent-soft: var(--color-background-info, rgba(2, 132, 199, 0.11));
   --accent-border: var(--color-border-info, rgba(2, 132, 199, 0.32));
 
-  --indigo: #6366f1;
-  --indigo-soft: rgba(99, 102, 241, 0.12);
+  --indigo: #4f46e5;
+  --indigo-soft: rgba(79, 70, 229, 0.11);
+  --indigo-border: rgba(79, 70, 229, 0.32);
 
   --ok: var(--color-text-success, #059669);
   --ok-soft: var(--color-background-success, rgba(16, 185, 129, 0.12));
@@ -39,6 +41,12 @@
   --field: color-mix(in srgb, var(--fg) 4.2%, transparent);
   --hover: color-mix(in srgb, var(--fg) 7%, transparent);
   --track: color-mix(in srgb, var(--fg) 9%, transparent);
+
+  --tooltip-bg: var(--bg-inverse);
+  --tooltip-fg: var(--fg-inverse);
+  --tooltip-border: color-mix(in srgb, var(--fg-inverse) 14%, transparent);
+  --tooltip-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+  --toast-shadow: 0 4px 16px rgba(15, 23, 42, 0.22);
 
   --diff-add-bg: rgba(16, 185, 129, 0.13);
   --diff-del-bg: rgba(225, 29, 72, 0.12);
@@ -60,6 +68,7 @@
   --fg-subtle: var(--color-text-tertiary, #64748b);
   --fg-inverse: var(--color-text-inverse, #0a0d13);
   --bg-inverse: var(--color-background-inverse, #f1f5f9);
+  --fg-on-danger: #ffffff;
 
   --accent: var(--color-text-info, #38bdf8);
   --accent-soft: var(--color-background-info, rgba(56, 189, 248, 0.14));
@@ -67,6 +76,7 @@
 
   --indigo: #818cf8;
   --indigo-soft: rgba(129, 140, 248, 0.15);
+  --indigo-border: rgba(129, 140, 248, 0.36);
 
   --ok: var(--color-text-success, #34d399);
   --ok-soft: var(--color-background-success, rgba(52, 211, 153, 0.14));
@@ -86,6 +96,12 @@
   --hover: color-mix(in srgb, var(--fg) 8.5%, transparent);
   --track: color-mix(in srgb, var(--fg) 11%, transparent);
 
+  --tooltip-bg: var(--surface-alt);
+  --tooltip-fg: var(--fg);
+  --tooltip-border: var(--line-strong);
+  --tooltip-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+  --toast-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+
   --diff-add-bg: rgba(52, 211, 153, 0.14);
   --diff-del-bg: rgba(251, 113, 133, 0.15);
   --diff-hunk-bg: rgba(56, 189, 248, 0.1);
@@ -102,20 +118,32 @@
     --fg-subtle: var(--color-text-tertiary, #64748b);
     --fg-inverse: var(--color-text-inverse, #0a0d13);
     --bg-inverse: var(--color-background-inverse, #f1f5f9);
+    --fg-on-danger: #ffffff;
     --accent: var(--color-text-info, #38bdf8);
     --accent-soft: var(--color-background-info, rgba(56, 189, 248, 0.14));
     --accent-border: var(--color-border-info, rgba(56, 189, 248, 0.34));
+    --indigo: #818cf8;
+    --indigo-soft: rgba(129, 140, 248, 0.15);
+    --indigo-border: rgba(129, 140, 248, 0.36);
     --ok: var(--color-text-success, #34d399);
     --ok-soft: var(--color-background-success, rgba(52, 211, 153, 0.14));
+    --ok-border: var(--color-border-success, rgba(52, 211, 153, 0.36));
     --warn: var(--color-text-warning, #fbbf24);
     --warn-soft: var(--color-background-warning, rgba(251, 191, 36, 0.14));
+    --warn-border: var(--color-border-warning, rgba(251, 191, 36, 0.36));
     --err: var(--color-text-danger, #fb7185);
     --err-soft: var(--color-background-danger, rgba(251, 113, 133, 0.15));
+    --err-border: var(--color-border-danger, rgba(251, 113, 133, 0.38));
     --line: var(--color-border-primary, color-mix(in srgb, var(--fg) 11%, transparent));
     --line-strong: var(--color-border-secondary, color-mix(in srgb, var(--fg) 22%, transparent));
     --field: color-mix(in srgb, var(--fg) 5.5%, transparent);
     --hover: color-mix(in srgb, var(--fg) 8.5%, transparent);
     --track: color-mix(in srgb, var(--fg) 11%, transparent);
+    --tooltip-bg: var(--surface-alt);
+    --tooltip-fg: var(--fg);
+    --tooltip-border: var(--line-strong);
+    --tooltip-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+    --toast-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
     --diff-add-bg: rgba(52, 211, 153, 0.14);
     --diff-del-bg: rgba(251, 113, 133, 0.15);
     --diff-hunk-bg: rgba(56, 189, 248, 0.1);
@@ -155,7 +183,7 @@ html, body {
   overflow-x: hidden;
 }
 
-button, input, select {
+button, input {
   font-family: inherit;
   color: inherit;
 }
@@ -180,6 +208,76 @@ button:focus-visible {
 
 .hidden {
   display: none !important;
+}
+
+/* Custom Token-Styled Tooltips (replaces native browser title= chrome) */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]:not([data-tip=""])::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translate(-50%, 2px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--tooltip-border);
+  box-shadow: var(--tooltip-shadow);
+  font-family: var(--app-font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: normal;
+  width: max-content;
+  max-width: 240px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  z-index: 95;
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+
+[data-tip]:not([data-tip=""]):hover::after,
+[data-tip]:not([data-tip=""]):focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+[data-tip-pos="bottom"]:not([data-tip=""])::after {
+  bottom: auto;
+  top: calc(100% + 6px);
+  transform: translate(-50%, -2px);
+}
+
+[data-tip-pos="bottom"]:not([data-tip=""]):hover::after,
+[data-tip-pos="bottom"]:not([data-tip=""]):focus-visible::after {
+  transform: translate(-50%, 0);
+}
+
+[data-tip-align="left"]:not([data-tip=""])::after {
+  left: 0;
+  transform: translate(0, 2px);
+}
+
+[data-tip-align="left"]:not([data-tip=""]):hover::after,
+[data-tip-align="left"]:not([data-tip=""]):focus-visible::after {
+  transform: translate(0, 0);
+}
+
+[data-tip-align="right"]:not([data-tip=""])::after {
+  left: auto;
+  right: 0;
+  transform: translate(0, 2px);
+}
+
+[data-tip-align="right"]:not([data-tip=""]):hover::after,
+[data-tip-align="right"]:not([data-tip=""]):focus-visible::after {
+  transform: translate(0, 0);
 }
 
 /* Shared Badges & Controls */
@@ -210,7 +308,7 @@ button:focus-visible {
 .status-pill.warn { background: var(--warn-soft); color: var(--warn); }
 .status-pill.err { background: var(--err-soft); color: var(--err); }
 .status-pill.info { background: var(--accent-soft); color: var(--accent); }
-.status-pill.indigo { background: var(--indigo-soft); color: var(--indigo); }
+.status-pill.indigo { background: var(--indigo-soft); color: var(--indigo); border: 1px solid var(--indigo-border); }
 .status-pill.muted { background: var(--track); color: var(--fg-muted); }
 
 .btn-ghost {
@@ -255,6 +353,27 @@ button:focus-visible {
   border-color: var(--accent);
 }
 
+.btn-warn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.btn-warn:hover:not(:disabled) {
+  background: var(--warn);
+  color: var(--fg-inverse);
+  border-color: var(--warn);
+}
+
 .btn-danger {
   display: inline-flex;
   align-items: center;
@@ -272,7 +391,7 @@ button:focus-visible {
 }
 .btn-danger:hover:not(:disabled), .btn-danger.solid {
   background: var(--err);
-  color: #fff;
+  color: var(--fg-on-danger);
   border-color: var(--err);
 }
 
@@ -307,7 +426,7 @@ button:focus-visible {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 12px 13px;
+  padding: 11px 12px;
 }
 
 .panel-head {
@@ -316,7 +435,7 @@ button:focus-visible {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 10px;
-  margin-bottom: 9px;
+  margin-bottom: 8px;
 }
 
 .panel-title {
@@ -343,7 +462,7 @@ button:focus-visible {
 }
 
 .empty-state {
-  padding: 14px 12px;
+  padding: 12px 10px;
   border-radius: var(--radius-sm);
   border: 1px dashed var(--line-strong);
   font-size: 11.5px;
@@ -369,7 +488,7 @@ button:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--toast-shadow);
 }
 
 /* Unified Diff Blocks (shared by tx-diff and cockpit inline diff drawer) */
@@ -377,7 +496,7 @@ button:focus-visible {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .diff-file-bar {
@@ -388,9 +507,11 @@ button:focus-visible {
   padding: 6px 9px;
   background: var(--field);
   border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 .diff-section.collapsed .diff-file-bar {
   border-bottom: none;
+  border-radius: var(--radius-sm);
 }
 
 .diff-file-left {

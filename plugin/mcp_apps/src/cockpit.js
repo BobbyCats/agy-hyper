@@ -1,11 +1,15 @@
 /**
- * AGY Hyper — Live Telemetry & Watchdog Cockpit MCP App
+ * AGY Hyper — Session Action Strip MCP App
  * URI: ui://agy-hyper/cockpit.html (`aux_pane` + `global` entrypoints for `hyper_cockpit`)
+ *
+ * Focused strictly on high-signal live status + immediate SEP-1865 actions.
+ * Full Usage Ledger, Execution Waterfall, and Burn Audit live exclusively in Sidecar Hyper Deck.
  */
 
 import { App } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import {
   BRAND_LOGO_SVG,
+  SPINNER_SVG,
   applyHostContext,
   copyToClipboard,
   createToastController,
@@ -13,7 +17,6 @@ import {
   escapeHtml,
   extractStructured,
   extractTextContent,
-  fmtCurrency,
   fmtDurationSec,
   fmtRelTime,
   fmtTokens,
@@ -24,91 +27,81 @@ import {
 } from "./mcp-helpers.js";
 
 const PROFILES = [
-  { id: "observe", enTitle: "Observe", enDesc: "Read-only", zhTitle: "纯观测", zhDesc: "只读遥测" },
-  { id: "safe", enTitle: "Safe", enDesc: "Native diff", zhTitle: "安全稳健", zhDesc: "保原生 Diff" },
-  { id: "balanced", enTitle: "Balanced", enDesc: "Fast & safe", zhTitle: "均衡推荐", zhDesc: "极速受控" },
-  { id: "hyper", enTitle: "Hyper", enDesc: "Pre-warm", zhTitle: "狂暴预热", zhDesc: "后台预热" },
+  { id: "observe", en: "Observe", zh: "观测" },
+  { id: "safe", en: "Safe", zh: "稳健" },
+  { id: "balanced", en: "Balanced", zh: "均衡" },
+  { id: "hyper", en: "Hyper", zh: "狂暴" },
 ];
 
-const WINDOWS = ["24h", "7d", "30d", "90d"];
+const HYPER_DECK_URI = "sidecar://agy-hyper/hyper_deck/";
 
 const I18N = {
   en: {
     brand: "AGY Hyper",
+    surfaceGlobal: "Global",
+    surfacePane: "Action Strip",
     refresh: "Refresh",
     refreshing: "Syncing…",
-    connecting: "Connecting cockpit…",
+    connecting: "Connecting session strip…",
     cancelled: "Cockpit query cancelled.",
-    surfaceGlobal: "Global",
-    surfacePane: "Side Pane",
-    kpiContext: "Context Window",
-    kpiCacheHit: "Cache Hit",
-    kpiModel: "Active Model",
-    kpiCost: "Est. Value",
-    warmthHeading: "Cache Warmth & Context Meter",
-    contextBar: "Context",
-    cacheBar: "Prompt Cache",
+    orchestratorBadge: "Orchestrator",
+    orchestratorTip: "Intentional Orchestrator multi-model run active",
+    contextLabel: "Context",
+    cacheLabel: "Prompt Cache",
+    cacheHitUnit: "hit",
     warm: "WARM",
     cooling: "COOLING",
     cold: "COLD",
     ttlEmpirical: "empirical",
     ttlDefault: "default",
-    hintWarm: "Prompt cache is warm — stay in-loop to skip full prefill.",
-    hintCooling: "Entering decay window — batch next turns to preserve prefix cache.",
-    hintCold: "Cache cooled — combine next steps into one turn to re-warm.",
+    alertCodeZeroCache: "Quota Bleed",
+    alertCode4xRisk: "4x Agent Risk",
+    alertCodeBankedReset: "<20% Banked Reset",
+    alertCodeSplitDrop: "Split Drop",
+    alertCodeOrchestrator: "Orchestrator",
+    radarHeading: "Live Radar",
+    radarWorking: "working",
+    radarWaiting: "waiting",
+    radarStalled: "stalled",
+    radarError: "error",
+    radarAllHealthy: "All sessions healthy",
+    nudgeBtn: "Nudge",
+    rescueBtn: "Rescue",
+    attachBtn: "Attach Diag",
+    copyBtn: "Copy",
     sendCompact: "Send /compact",
-    attachDiag: "Attach Context",
-    subagentsHeading: "Subagent Watchdog",
-    subagentsEmpty: "No active or recent subagents detected.",
-    activeBadge: "active",
-    stalledBadge: "stalled",
-    loopBadge: "crash loop",
-    stalledPill: "STALLED",
-    loopPill: "LOOP",
-    rescueSend: "1-Click Rescue",
-    rescueAttach: "Attach Diag",
-    rescueCopy: "Copy",
-    usageHeading: "Usage Ledger & Burn Audit",
-    metricCost: "Cost",
-    metricTokens: "Tokens",
-    statInput: "Uncached In",
-    statCacheRead: "Cache Read",
-    statOutput: "Output",
-    chartLegendBar: "Bar:",
-    chartLegendLine: "Line: Cache %",
-    chartEmpty: "No daily telemetry points in this window yet.",
-    auditFirstEdit: "1st Edit P50",
-    auditSplitDrop: "Split Drop",
-    auditCache: "Audit Cache",
-    findingsEmpty: "No burn anomalies detected in this audit window.",
-    txHeading: "Recent WAL Transactions",
-    txEmpty: "No WAL file transactions recorded yet.",
-    diffShow: "Diff",
-    diffHide: "Hide",
+    stallNudge: "Stall Nudge",
+    attachContext: "Attach Context",
+    latestWalDiff: "Latest WAL Diff",
+    hideWalDiff: "Hide WAL Diff",
     diffLoading: "Loading unified diff…",
     diffEmpty: "No line diff available.",
     rollbackBtn: "Rollback",
     confirmBtn: "Confirm",
+    forceConfirmBtn: "Force (--force)",
     cancelBtn: "Cancel",
+    rollingBack: "Rolling back…",
     rolledBack: "Rolled Back",
     openFileTip: "Open in side pane",
+    deckHint: "Deep usage ledger, waterfall & burn audit:",
+    deckOpenName: "Hyper Deck",
+    copyUriBtn: "Copy Link",
+    toastUriCopied: "Copied Hyper Deck sidecar link",
     toastProfileOk: "Profile switched to",
     toastProfileErr: "Profile switch failed",
     toastRefreshErr: "Refresh failed",
     toastCompactSent: "Sent /compact to conversation",
+    toastNudgeSent: "Sent stall nudge to conversation",
     toastRescueSent: "Rescue prompt sent to conversation",
     toastMsgErr: "Failed to send message",
     toastCtxAttached: "Diagnostic context attached to next message",
     toastCtxErr: "Failed to attach context",
-    toastCopied: "Copied rescue prompt to clipboard",
+    toastCopied: "Copied prompt to clipboard",
     toastCopyFail: "Clipboard blocked in sandbox",
     toastRollbackOk: "Rolled back",
     toastRollbackErr: "Rollback failed",
     toastOpened: "Opened in side pane",
     toastPaneUnavailable: "Side pane file view unavailable here",
-    gradeHealthy: "HEALTHY",
-    gradeWatch: "WATCH",
-    gradeBleeding: "BLEEDING",
     healthHealthy: "Healthy",
     healthWarming: "Near Limit",
     healthRedline: "Redline",
@@ -118,80 +111,70 @@ const I18N = {
   },
   zh: {
     brand: "AGY Hyper",
+    surfaceGlobal: "全局视图",
+    surfacePane: "快捷操作条",
     refresh: "刷新",
     refreshing: "同步中…",
-    connecting: "正在连接驾驶舱…",
+    connecting: "正在连接会话状态条…",
     cancelled: "驾驶舱数据查询已取消。",
-    surfaceGlobal: "全局视图",
-    surfacePane: "侧边栏",
-    kpiContext: "上下文水位",
-    kpiCacheHit: "缓存命中",
-    kpiModel: "当前模型",
-    kpiCost: "窗口估值",
-    warmthHeading: "缓存保鲜与上下文仪表",
-    contextBar: "上下文占用",
-    cacheBar: "Prompt 缓存",
+    orchestratorBadge: "编排模式",
+    orchestratorTip: "当前处于 Antigravity 多模型编排协作",
+    contextLabel: "上下文",
+    cacheLabel: "Prompt 缓存",
+    cacheHitUnit: "命中",
     warm: "热缓存",
-    cooling: "衰减区间",
+    cooling: "衰减期",
     cold: "已冷却",
     ttlEmpirical: "实测",
     ttlDefault: "默认",
-    hintWarm: "Prompt 缓存正热，保持连续循环可跳过全量重算。",
-    hintCooling: "进入缓存衰减期，合并后续动作可保住前缀缓存。",
-    hintCold: "缓存已冷，将后续步骤合并在一轮内重新预热更省时。",
+    alertCodeZeroCache: "零缓存连击",
+    alertCode4xRisk: "4× 额度风险",
+    alertCodeBankedReset: "<20% 储备可重置",
+    alertCodeSplitDrop: "切换掉率",
+    alertCodeOrchestrator: "编排协作",
+    radarHeading: "实时雷达",
+    radarWorking: "运行中",
+    radarWaiting: "待确认",
+    radarStalled: "停滞",
+    radarError: "异常",
+    radarAllHealthy: "所有会话均健康",
+    nudgeBtn: "轻推恢复",
+    rescueBtn: "一键救援",
+    attachBtn: "附加诊断",
+    copyBtn: "复制",
     sendCompact: "发送 /compact",
-    attachDiag: "附加诊断上下文",
-    subagentsHeading: "子代理看门狗",
-    subagentsEmpty: "当前暂无活跃或异常子代理。",
-    activeBadge: "运行中",
-    stalledBadge: "卡死",
-    loopBadge: "连崩",
-    stalledPill: "卡死",
-    loopPill: "连崩",
-    rescueSend: "一键救援",
-    rescueAttach: "附加诊断",
-    rescueCopy: "复制",
-    usageHeading: "多日用量账本与烧钱体检",
-    metricCost: "估值",
-    metricTokens: "Token",
-    statInput: "新增输入",
-    statCacheRead: "缓存读取",
-    statOutput: "模型输出",
-    chartLegendBar: "柱状：",
-    chartLegendLine: "折线：缓存命中%",
-    chartEmpty: "当前窗口暂无按日遥测记录。",
-    auditFirstEdit: "首改前 P50",
-    auditSplitDrop: "切换掉率",
-    auditCache: "审计命中",
-    findingsEmpty: "本周期未检测到显著缓存泄漏或异常。",
-    txHeading: "最近 WAL 事务快照",
-    txEmpty: "暂无 WAL 文件改动快照。",
-    diffShow: "看改动",
-    diffHide: "收起",
+    stallNudge: "停滞轻推",
+    attachContext: "附加诊断上下文",
+    latestWalDiff: "最近 WAL Diff",
+    hideWalDiff: "收起 WAL Diff",
     diffLoading: "正在加载行级 Diff…",
     diffEmpty: "暂无可展示的行级改动。",
     rollbackBtn: "回滚",
     confirmBtn: "确认回滚",
+    forceConfirmBtn: "强制回滚 (--force)",
     cancelBtn: "取消",
+    rollingBack: "回滚中…",
     rolledBack: "已回滚",
     openFileTip: "在侧栏打开文件",
+    deckHint: "完整用量账本、耗时瀑布与烧钱诊断请打开侧栏：",
+    deckOpenName: "Hyper Deck",
+    copyUriBtn: "复制入口",
+    toastUriCopied: "已复制 Hyper Deck 侧栏地址",
     toastProfileOk: "已切换安全模式：",
     toastProfileErr: "切换模式失败",
     toastRefreshErr: "刷新失败",
     toastCompactSent: "已向对话发送 /compact",
-    toastRescueSent: "已将救援指令直接发送到对话",
+    toastNudgeSent: "已发送停滞恢复轻推指令",
+    toastRescueSent: "已将救援指令发送到对话",
     toastMsgErr: "发送消息失败",
     toastCtxAttached: "已将诊断摘要附加至下一条消息",
     toastCtxErr: "附加诊断上下文失败",
-    toastCopied: "已复制救援指令到剪贴板",
+    toastCopied: "已复制指令到剪贴板",
     toastCopyFail: "沙箱环境限制了剪贴板访问",
     toastRollbackOk: "已原子回滚",
     toastRollbackErr: "回滚失败",
     toastOpened: "已在侧栏打开文件",
     toastPaneUnavailable: "当前视图不支持侧栏打开文件",
-    gradeHealthy: "健康",
-    gradeWatch: "需留意",
-    gradeBleeding: "严重漏水",
     healthHealthy: "健康流畅",
     healthWarming: "接近警戒线",
     healthRedline: "触顶红线",
@@ -211,21 +194,22 @@ const state = {
   errorText: "",
   data: null,
   receivedAtMs: 0,
-  usageWindow: "7d",
-  usageMetric: "cost", // "cost" | "tokens"
-  hoveredDayIdx: -1,
   switchingProfile: "",
-  openDiffs: new Map(), // tx_id -> { loading, error, data }
+  latestDiffOpen: false,
+  diffState: null, // { tx_id, loading, error, data }
   collapsedFiles: new Set(),
   confirmRollbackTxId: "",
+  preflightRequiresForce: false,
   rollingBackTxId: "",
   capabilities: {},
   receivedToolInput: false,
   receivedToolResult: false,
 };
 
+let rollbackInFlightLock = false;
+
 const app = new App(
-  { name: "AGY Hyper Cockpit", version: "0.6.0" },
+  { name: "AGY Hyper Session Strip", version: "0.6.1" },
   {},
   { autoResize: true }
 );
@@ -257,31 +241,23 @@ function applyCockpitPayload(sc) {
   state.loading = false;
   state.cancelled = false;
   state.errorText = "";
-  if (sc.usage?.window && WINDOWS.includes(String(sc.usage.window).toLowerCase())) {
-    state.usageWindow = String(sc.usage.window).toLowerCase();
-  }
-  state.hoveredDayIdx = -1;
   render();
 }
 
-async function fetchCockpitData(windowOverride) {
+async function fetchCockpitData() {
   if (!hasServerToolsCap() || state.refreshing) return;
-  const win = windowOverride || state.usageWindow || "7d";
-  state.usageWindow = win;
   state.refreshing = true;
   render();
   try {
     const res = await app.callServerTool({
       name: "hyper_app_cockpit_data",
-      arguments: { usage_window: win, audit_days: 14 },
+      arguments: { usage_window: "7d", audit_days: 14 },
     });
     if (res?.isError) {
       throw new Error(extractTextContent(res) || t("toastRefreshErr"));
     }
     const sc = extractStructured(res);
-    if (sc) {
-      applyCockpitPayload(sc);
-    }
+    if (sc) applyCockpitPayload(sc);
   } catch (err) {
     const msg = String(err?.message || err || t("toastRefreshErr"));
     if (!state.data) state.errorText = msg;
@@ -346,56 +322,113 @@ async function attachDiagnosticContext(text) {
   }
 }
 
+function collectAttentionItems(d) {
+  const radarItems = Array.isArray(d?.radar_summary?.attention_items)
+    ? d.radar_summary.attention_items
+    : [];
+  const subs = Array.isArray(d?.subagents) ? d.subagents : [];
+  const seen = new Set();
+  const list = [];
+
+  for (const it of radarItems) {
+    const id = String(it?.session_id || "");
+    if (id) seen.add(id);
+    list.push({
+      kind: "radar",
+      id,
+      title: String(it?.title || id.slice(0, 12) || "session"),
+      client: String(it?.client || "agy"),
+      state: String(it?.state || "stalled").toLowerCase(),
+      idle_secs: Number(it?.idle_secs || 0),
+      alert_reason: String(it?.alert_reason || it?.state || "needs attention"),
+      rescue_prompt: "",
+    });
+  }
+
+  for (const sub of subs) {
+    const subState = String(sub?.state || "").toLowerCase();
+    const isLoop = Number(sub?.crash_loop_count || 0) > 0 || subState === "error_loop";
+    const isStalled = Boolean(sub?.stalled) || subState === "stalled";
+    if (!isLoop && !isStalled) continue;
+    const id = String(sub?.id || "");
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    list.push({
+      kind: "subagent",
+      id,
+      title: `${sub?.role || "worker"} #${id.slice(0, 12)}`,
+      client: "agy",
+      state: isLoop ? "error" : "stalled",
+      idle_secs: Number(sub?.idle_secs || 0),
+      alert_reason: isLoop
+        ? `crash loop ×${sub?.crash_loop_count || 1}`
+        : `stalled (${fmtTokens(sub?.context_tokens || 0)})`,
+      rescue_prompt: String(sub?.rescue_prompt || "").trim(),
+    });
+  }
+
+  return list;
+}
+
+function buildItemNudgePrompt(item) {
+  if (item?.rescue_prompt) return item.rescue_prompt;
+  const label = item?.title || item?.id || "session";
+  const st = String(item?.state || "stalled").toLowerCase();
+  if (st.includes("err") || st.includes("loop")) {
+    return `Inspect ${label} (${item?.alert_reason || "error state"}). Verify completed work, stop any stuck loop, and continue only the remaining work cleanly.`;
+  }
+  const idlePart = item?.idle_secs > 0 ? ` (idle ${fmtDurationSec(item.idle_secs)})` : "";
+  return `Check stalled session ${label}${idlePart} — ${item?.alert_reason || "no progress"}. Resume or terminate it and summarize remaining steps.`;
+}
+
+function buildStallNudgePrompt(d) {
+  const items = collectAttentionItems(d);
+  if (items.length > 0) {
+    return buildItemNudgePrompt(items[0]);
+  }
+  return "Check active subagents and background tasks for any stalled progress, summarize status, and continue the next concrete step.";
+}
+
 function buildHealthDiagText() {
   const d = state.data || {};
   const h = d.health || {};
-  const a = d.audit || {};
+  const alerts = Array.isArray(d.quota_alerts) ? d.quota_alerts : [];
   const lines = [
-    `[AGY Hyper Diagnostic Snapshot]`,
-    `Profile: ${d.profile || "unknown"} | Model: ${h.active_model || "unknown"} | Health: ${h.level || "unknown"}`,
+    "[AGY Hyper Session Snapshot]",
+    `Profile: ${d.profile || "balanced"} | Model: ${h.active_model || "unknown"} | Health: ${h.level || "healthy"}${d.orchestrator_active ? " | Orchestrator: active" : ""}`,
     `Context: ${fmtTokens(h.context_tokens || 0)} / ${fmtTokens(h.context_limit || 0)} | Cache Hit: ${Number(h.cache_hit_pct || 0).toFixed(1)}% | Cache Age: ${Math.round(h.cache_age_secs || 0)}s / TTL ${Math.round(h.cache_ttl_secs || 300)}s (${h.cache_ttl_source || "default"})`,
   ];
-  if (a.grade) {
+  if (alerts.length) {
     lines.push(
-      `Audit Grade: ${a.grade} | 1st Edit P50: ${fmtTokens(a.first_edit_p50_tokens || 0)} | Split Cache Drop: ${Number(a.split_cache_drop_pct || 0).toFixed(1)}%`
+      `Alerts: ${alerts.map((a) => `[${a.severity}] ${a.title}: ${a.detail}`).join(" ; ")}`
     );
-  }
-  if (Array.isArray(a.top_findings) && a.top_findings.length) {
-    lines.push(`Findings: ${a.top_findings.slice(0, 3).join(" ; ")}`);
   }
   return lines.join("\n");
 }
 
-function buildSubagentRescuePrompt(sub) {
-  if (sub?.rescue_prompt && String(sub.rescue_prompt).trim()) {
-    return String(sub.rescue_prompt).trim();
-  }
-  const role = sub?.role || "subagent";
-  const id = sub?.id || "unknown";
-  if ((sub?.crash_loop_count || 0) > 0) {
-    return `Subagent ${role} #${id} hit ${sub.crash_loop_count} consecutive errors. Inspect what it completed, stop the stuck subagent, and continue only the remaining work in a fresh narrower subagent.`;
-  }
-  return `Subagent ${role} #${id} appears stalled (context ${fmtTokens(sub?.context_tokens || 0)}). Inspect its progress, stop it if hung, and continue only the remaining work.`;
-}
-
-function buildSubagentDiagText(sub) {
+function buildItemDiagText(item) {
   return [
-    `[AGY Hyper Subagent Watchdog Alert]`,
-    `Subagent: ${sub.role || "subagent"} #${sub.id}`,
-    `State: ${sub.state || "unknown"} | Stalled: ${Boolean(sub.stalled)} | Crash Loop Count: ${sub.crash_loop_count || 0} | Context: ${fmtTokens(sub.context_tokens || 0)}`,
-    `Suggested action: ${buildSubagentRescuePrompt(sub)}`,
+    "[AGY Hyper Attention Diagnostic]",
+    `Target: ${item.title} (${item.client}) | State: ${item.state} | Reason: ${item.alert_reason}`,
+    `Suggested action: ${buildItemNudgePrompt(item)}`,
   ].join("\n");
 }
 
-async function toggleTxDiff(txId) {
-  if (!txId) return;
-  if (state.openDiffs.has(txId)) {
-    state.openDiffs.delete(txId);
+async function toggleLatestTxDiff(txId) {
+  if (!txId || !hasServerToolsCap()) return;
+  if (state.latestDiffOpen && state.diffState?.tx_id === txId) {
+    state.latestDiffOpen = false;
+    state.confirmRollbackTxId = "";
     render();
     return;
   }
-  if (!hasServerToolsCap()) return;
-  state.openDiffs.set(txId, { loading: true, error: "", data: null });
+  state.latestDiffOpen = true;
+  state.confirmRollbackTxId = "";
+  if (state.diffState?.tx_id === txId && state.diffState.data) {
+    render();
+    return;
+  }
+  state.diffState = { tx_id: txId, loading: true, error: "", data: null };
   render();
   try {
     const res = await app.callServerTool({
@@ -404,39 +437,63 @@ async function toggleTxDiff(txId) {
     });
     if (res?.isError) throw new Error(extractTextContent(res) || "diff error");
     const sc = extractStructured(res) || {};
-    if (state.openDiffs.has(txId)) {
-      state.openDiffs.set(txId, {
-        loading: false,
-        error: "",
-        data: {
-          tx_id: sc.tx_id || txId,
-          diff_text: String(sc.diff_text || ""),
-          files: Array.isArray(sc.files) ? sc.files : [],
-        },
-      });
-      render();
-    }
+    state.diffState = {
+      tx_id: txId,
+      loading: false,
+      error: "",
+      data: {
+        tx_id: sc.tx_id || txId,
+        diff_text: String(sc.diff_text || ""),
+        files: Array.isArray(sc.files) ? sc.files : [],
+      },
+    };
   } catch (err) {
-    if (state.openDiffs.has(txId)) {
-      state.openDiffs.set(txId, {
-        loading: false,
-        error: String(err?.message || err),
-        data: null,
-      });
-      render();
-    }
+    state.diffState = {
+      tx_id: txId,
+      loading: false,
+      error: String(err?.message || err),
+      data: null,
+    };
   }
+  render();
 }
 
-async function performTxRollback(txId) {
-  if (!txId || !hasServerToolsCap() || state.rollingBackTxId) return;
-  state.rollingBackTxId = txId;
-  state.confirmRollbackTxId = "";
+async function armTxRollback(txId) {
+  if (!txId || !hasServerToolsCap() || rollbackInFlightLock) return;
+  state.confirmRollbackTxId = txId;
+  state.preflightRequiresForce = false;
   render();
   try {
     const res = await app.callServerTool({
       name: "hyper_app_tx_rollback",
-      arguments: { tx_id: txId },
+      arguments: { tx_id: txId, preflight: true },
+    });
+    const sc = extractStructured(res);
+    if (sc && sc.preflight === true) {
+      state.preflightRequiresForce = Boolean(sc.requires_force || (sc.drift_count || 0) > 0);
+      render();
+    } else if (sc && sc.ok === true && Array.isArray(sc.restored_files)) {
+      const tx = (state.data?.recent_txs || []).find((x) => x.tx_id === txId);
+      if (tx) tx.rolled_back = true;
+      state.confirmRollbackTxId = "";
+      showToast(`${t("toastRollbackOk")} ${txId}`);
+      render();
+    }
+  } catch {
+    // Graceful fallback if preflight unsupported
+  }
+}
+
+async function performTxRollback(txId) {
+  if (!txId || !hasServerToolsCap() || rollbackInFlightLock || state.rollingBackTxId) return;
+  rollbackInFlightLock = true;
+  state.rollingBackTxId = txId;
+  render();
+  try {
+    const args = state.preflightRequiresForce ? { tx_id: txId, force: true } : { tx_id: txId };
+    const res = await app.callServerTool({
+      name: "hyper_app_tx_rollback",
+      arguments: args,
     });
     const sc = extractStructured(res);
     if (res?.isError && !sc) {
@@ -453,7 +510,10 @@ async function performTxRollback(txId) {
   } catch (err) {
     showToast(`${t("toastRollbackErr")}: ${String(err?.message || err)}`);
   } finally {
+    rollbackInFlightLock = false;
     state.rollingBackTxId = "";
+    state.confirmRollbackTxId = "";
+    state.preflightRequiresForce = false;
     render();
   }
 }
@@ -471,8 +531,7 @@ function computeWarmthSnapshot() {
   const coolThreshold = Math.max(15, Math.floor(ttl * 0.5));
   const status = remaining === 0 ? "err" : remaining <= coolThreshold ? "warn" : "ok";
   const label = remaining === 0 ? t("cold") : remaining <= coolThreshold ? t("cooling") : t("warm");
-  const hint = remaining === 0 ? t("hintCold") : remaining <= coolThreshold ? t("hintCooling") : t("hintWarm");
-  return { ttl, remaining, pct, status, label, hint, source: h.cache_ttl_source || "default" };
+  return { ttl, remaining, pct, status, label, source: h.cache_ttl_source || "default" };
 }
 
 function updateLiveWarmthDom() {
@@ -481,7 +540,6 @@ function updateLiveWarmthDom() {
   const clockEl = document.getElementById("cp-warmth-clock");
   const pillEl = document.getElementById("cp-warmth-pill");
   const fillEl = document.getElementById("cp-warmth-fill");
-  const hintEl = document.getElementById("cp-warmth-hint");
   if (clockEl) clockEl.textContent = `${fmtDurationSec(w.remaining)} / ${fmtDurationSec(w.ttl)}`;
   if (pillEl) {
     pillEl.className = `status-pill ${w.status}`;
@@ -491,7 +549,6 @@ function updateLiveWarmthDom() {
     fillEl.className = `meter-fill ${w.status}`;
     fillEl.style.width = `${w.remaining === 0 ? 3 : w.pct}%`;
   }
-  if (hintEl) hintEl.textContent = w.hint;
 }
 
 function mapHealthLevel(level) {
@@ -511,158 +568,69 @@ function mapHealthLevel(level) {
   return { cls: "ok", label: t("healthHealthy") };
 }
 
-function mapAuditGrade(grade) {
-  const g = String(grade || "HEALTHY").toUpperCase();
-  if (g === "BLEEDING" || g === "CRITICAL" || g === "D" || g === "F") {
-    return { cls: "err", label: t("gradeBleeding") };
+function mapAlertBadge(code) {
+  switch (String(code || "").toLowerCase()) {
+    case "zero_cache_streak":
+      return t("alertCodeZeroCache");
+    case "four_x_agent_risk":
+      return t("alertCode4xRisk");
+    case "banked_reset_ready":
+      return t("alertCodeBankedReset");
+    case "split_cache_drop":
+      return t("alertCodeSplitDrop");
+    case "orchestrator_active":
+      return t("alertCodeOrchestrator");
+    default:
+      return String(code || "Alert");
   }
-  if (g === "WATCH" || g === "WARN" || g === "C") {
-    return { cls: "warn", label: t("gradeWatch") };
-  }
-  return { cls: "ok", label: t("gradeHealthy") };
 }
 
-function resolveCostDisplay(amountLocal, amountUsd, currency) {
-  if (amountLocal !== undefined && amountLocal !== null && Number.isFinite(Number(amountLocal))) {
-    return { amount: Number(amountLocal), currency: currency || "USD" };
-  }
-  return { amount: Number(amountUsd || 0), currency: "USD" };
-}
-
-function renderUsageChartSvg(daily, currency) {
-  if (!Array.isArray(daily) || !daily.length) {
-    return `<div class="empty-state">${escapeHtml(t("chartEmpty"))}</div>`;
-  }
-  const W = 420;
-  const H = 144;
-  const padL = 32;
-  const padR = 28;
-  const padT = 14;
-  const padB = 22;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-  const isCost = state.usageMetric === "cost";
-  const hasLocalCost = daily.some((d) => d.cost !== undefined && d.cost !== null);
-  const displayCcy = hasLocalCost ? (currency || "USD") : "USD";
-  const vals = daily.map((d) => {
-    if (!isCost) return Number(d.tokens || 0);
-    return hasLocalCost ? Number(d.cost || 0) : Number(d.cost_usd || 0);
-  });
-  const maxVal = Math.max(...vals, isCost ? 0.01 : 1000);
-  const n = daily.length;
-  const slotW = plotW / n;
-  const barW = Math.max(4, Math.min(28, slotW * 0.62));
-
-  const gridLines = [0, 0.5, 1]
-    .map((f) => {
-      const y = (padT + plotH * (1 - f)).toFixed(1);
-      const leftLbl = isCost ? fmtCurrency(maxVal * f, displayCcy) : fmtTokens(maxVal * f);
-      const rightLbl = `${Math.round(f * 100)}%`;
-      return `
-        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--line)" stroke-dasharray="${f === 0 ? "" : "2 3"}" />
-        <text x="${padL - 4}" y="${Number(y) + 3}" text-anchor="end" font-size="8.5" fill="var(--fg-subtle)" font-family="var(--app-font-mono)">${escapeHtml(leftLbl)}</text>
-        <text x="${W - padR + 4}" y="${Number(y) + 3}" text-anchor="start" font-size="8.5" fill="var(--ok)" opacity="0.85" font-family="var(--app-font-mono)">${rightLbl}</text>`;
-    })
-    .join("");
-
-  const bars = [];
-  const sparkPts = [];
-  const xLabels = [];
-  const stepLbl = n <= 7 ? 1 : Math.ceil(n / 6);
-
-  daily.forEach((d, idx) => {
-    const cx = padL + slotW * idx + slotW / 2;
-    const v = vals[idx];
-    const barH = Math.max(2, (v / maxVal) * plotH);
-    const bx = (cx - barW / 2).toFixed(1);
-    const by = (padT + plotH - barH).toFixed(1);
-    const active = idx === state.hoveredDayIdx ? " active" : "";
-    const shortDate = String(d.date || "").slice(5) || `#${idx + 1}`;
-    const dc = resolveCostDisplay(d.cost, d.cost_usd, currency);
-    const tip = `${d.date || shortDate} · ${fmtTokens(d.tokens || 0)} · ${Number(d.cache_hit_pct || 0).toFixed(0)}% · ${fmtCurrency(dc.amount, dc.currency)}`;
-    bars.push(
-      `<rect class="svg-bar${active}" data-day-idx="${idx}" x="${bx}" y="${by}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="2.5"><title>${escapeHtml(tip)}</title></rect>`
-    );
-
-    const hitPct = Math.max(0, Math.min(100, Number(d.cache_hit_pct || 0)));
-    const py = (padT + plotH * (1 - hitPct / 100)).toFixed(1);
-    sparkPts.push(`${cx.toFixed(1)},${py}`);
-
-    if (idx % stepLbl === 0 || idx === n - 1) {
-      xLabels.push(
-        `<text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="8.5" fill="var(--fg-subtle)" font-family="var(--app-font-mono)">${escapeHtml(shortDate)}</text>`
-      );
-    }
-  });
-
-  const sparkLine =
-    sparkPts.length > 1
-      ? `<polyline fill="none" stroke="var(--ok)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="${sparkPts.join(" ")}" pointer-events="none" />`
-      : "";
-
-  const sparkDots = sparkPts
-    .map((pt, idx) => {
-      const [x, y] = pt.split(",");
-      const r = idx === state.hoveredDayIdx ? 3.5 : 2.1;
-      return `<circle cx="${x}" cy="${y}" r="${r}" fill="var(--ok)" stroke="var(--surface)" stroke-width="1" pointer-events="none" />`;
-    })
-    .join("");
-
-  const activeDay = daily[state.hoveredDayIdx >= 0 ? state.hoveredDayIdx : daily.length - 1];
-  const activeCost = activeDay ? resolveCostDisplay(activeDay.cost, activeDay.cost_usd, currency) : null;
-  const readout = activeDay
-    ? `${activeDay.date || ""} · ${fmtTokens(activeDay.tokens || 0)} · ${Number(activeDay.cache_hit_pct || 0).toFixed(0)}% · ${fmtCurrency(activeCost.amount, activeCost.currency)}`
-    : "";
-
-  return `
-    <div class="chart-box">
-      <div class="chart-meta-bar">
-        <span>${escapeHtml(t("chartLegendBar"))} ${escapeHtml(isCost ? t("metricCost") : t("metricTokens"))} · <span style="color:var(--ok)">${escapeHtml(t("chartLegendLine"))}</span></span>
-        <span id="cp-chart-readout" class="chart-hover-readout">${escapeHtml(readout)}</span>
-      </div>
-      <svg class="usage-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Daily usage and cache hit rate">
-        ${gridLines}
-        ${bars.join("")}
-        ${sparkLine}
-        ${sparkDots}
-        ${xLabels.join("")}
-      </svg>
-    </div>`;
+function mapSeverityPillCls(severity, code) {
+  const s = String(severity || "info").toLowerCase();
+  if (s === "critical") return "err";
+  if (s === "warning") return "warn";
+  if (String(code || "") === "orchestrator_active") return "indigo";
+  return "info";
 }
 
 function render() {
   const d = state.data;
   const h = d?.health || {};
-  const u = d?.usage || {};
-  const a = d?.audit || {};
-  const subs = Array.isArray(d?.subagents) ? d.subagents : [];
-  const txs = Array.isArray(d?.recent_txs) ? d.recent_txs : [];
   const healthBadge = mapHealthLevel(h.level);
-  const wsName = pathBasename(d?.workspace || "");
   const surfaceTag = hasMessageCap() ? t("surfacePane") : t("surfaceGlobal");
+  const currentProfile = String(d?.profile || "balanced").toLowerCase();
+  const isOrchestrator = Boolean(d?.orchestrator_active);
+
+  const profilePillsHtml = hasServerToolsCap()
+    ? `<div class="profile-strip" role="radiogroup" aria-label="Safety Profile">
+        ${PROFILES.map((p) => {
+          const active = currentProfile === p.id;
+          const lbl = state.lang === "zh" ? p.zh : p.en;
+          return `<button type="button" class="profile-pill ${active ? "active" : ""}" data-profile="${p.id}" role="radio" aria-checked="${String(active)}" ${state.switchingProfile ? "disabled" : ""}>${escapeHtml(lbl)}</button>`;
+        }).join("")}
+      </div>`
+    : "";
 
   const headerHtml = `
     <header class="cp-topbar">
       <div class="cp-brand">
         ${BRAND_LOGO_SVG}
-        <div class="cp-brand-copy">
-          <div class="cp-brand-row">
-            <span class="cp-brand-name">${escapeHtml(t("brand"))}</span>
-            ${d?.version ? `<span class="mono-tag">v${escapeHtml(String(d.version).replace(/^v/i, ""))}</span>` : ""}
-            <span class="status-pill ${healthBadge.cls}">${escapeHtml(healthBadge.label)}</span>
-          </div>
-          <div class="cp-brand-sub">
-            <span class="cp-dot ${healthBadge.cls}"></span>
-            <span>${escapeHtml(wsName || h.active_model || surfaceTag)}</span>
-            <span class="mono-tag">${escapeHtml(surfaceTag)}</span>
-          </div>
-        </div>
+        <span class="cp-brand-name">${escapeHtml(t("brand"))}</span>
+        ${d?.version ? `<span class="mono-tag">v${escapeHtml(String(d.version).replace(/^v/i, ""))}</span>` : ""}
+        <span class="status-pill ${healthBadge.cls}">${escapeHtml(healthBadge.label)}</span>
+        ${
+          isOrchestrator
+            ? `<span class="status-pill indigo" data-orchestrator-badge="1" data-tip="${escapeHtml(t("orchestratorTip"))}" data-tip-pos="bottom">${escapeHtml(t("orchestratorBadge"))}</span>`
+            : ""
+        }
+        <span class="mono-tag">${escapeHtml(surfaceTag)}</span>
       </div>
       <div class="cp-controls">
+        ${profilePillsHtml}
         ${
           hasServerToolsCap()
-            ? `<button type="button" class="btn-ghost" data-refresh="1" ${state.refreshing ? "disabled" : ""}>
-                <svg class="${state.refreshing ? "spinning" : ""}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            ? `<button type="button" class="btn-ghost btn-xs" data-refresh="1" ${state.refreshing ? "disabled" : ""} aria-label="${escapeHtml(t("refresh"))}">
+                <svg class="${state.refreshing ? "spinning" : ""}" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                 <span>${escapeHtml(state.refreshing ? t("refreshing") : t("refresh"))}</span>
               </button>`
             : ""
@@ -673,22 +641,6 @@ function render() {
         </div>
       </div>
     </header>`;
-
-  const currentProfile = String(d?.profile || "balanced").toLowerCase();
-  const profileBarHtml = `
-    <div class="profile-bar" role="radiogroup" aria-label="Safety Profile">
-      ${PROFILES.map((p) => {
-        const active = currentProfile === p.id;
-        const disabled = !hasServerToolsCap() || Boolean(state.switchingProfile);
-        const title = state.lang === "zh" ? p.zhTitle : p.enTitle;
-        const desc = state.lang === "zh" ? p.zhDesc : p.enDesc;
-        return `
-          <button type="button" class="profile-btn ${active ? "active" : ""}" data-profile="${p.id}" role="radio" aria-checked="${String(active)}" ${disabled ? "disabled" : ""}>
-            <strong>${escapeHtml(title)}</strong>
-            <span>${escapeHtml(desc)}</span>
-          </button>`;
-      }).join("")}
-    </div>`;
 
   if (state.loading && !d) {
     rootEl.innerHTML = `<div class="cockpit-shell">${headerHtml}<div class="panel"><div class="empty-state">${escapeHtml(t("connecting"))}</div></div></div>`;
@@ -705,345 +657,251 @@ function render() {
     return;
   }
 
-  // Context & Warmth calculations
+  // 1) Compact Status Strip: Cache Warmth + Context + Quota Alerts (auto-hides when empty)
   const ctxTok = Number(h.context_tokens || 0);
   const ctxLim = Math.max(1, Number(h.context_limit || 200_000));
   const ctxPct = Math.max(0, Math.min(100, Math.round((ctxTok / ctxLim) * 100)));
   const ctxState = ctxPct >= 88 ? "err" : ctxPct >= 70 ? "warn" : "ok";
   const cacheHitPct = Number(h.cache_hit_pct ?? 0);
-  const cacheCls = cacheHitPct >= 70 ? "ok" : cacheHitPct >= 40 ? "warn" : "err";
   const w = computeWarmthSnapshot();
   const ttlBadgeText = `${fmtDurationSec(w.ttl)} ${w.source === "empirical" ? t("ttlEmpirical") : t("ttlDefault")}`;
+  const modelName = h.active_model || "—";
 
-  const kpiStripHtml = `
-    <section class="kpi-grid-4" aria-label="Telemetry Overview">
-      <div class="kpi-cell">
-        <span class="kpi-lbl">${escapeHtml(t("kpiContext"))}</span>
-        <strong class="kpi-val ${ctxState}">${escapeHtml(fmtTokens(ctxTok))}</strong>
-        <span class="kpi-sub">${ctxPct}% / ${escapeHtml(fmtTokens(ctxLim))}</span>
-      </div>
-      <div class="kpi-cell">
-        <span class="kpi-lbl">${escapeHtml(t("kpiCacheHit"))}</span>
-        <strong class="kpi-val ${cacheCls}">${cacheHitPct.toFixed(1)}%</strong>
-        <span class="kpi-sub">${escapeHtml(ttlBadgeText)}</span>
-      </div>
-      <div class="kpi-cell">
-        <span class="kpi-lbl">${escapeHtml(t("kpiModel"))}</span>
-        <strong class="kpi-val" title="${escapeHtml(h.active_model || "—")}">${escapeHtml(h.active_model || "—")}</strong>
-        <span class="kpi-sub">${escapeHtml(currentProfile)}</span>
-      </div>
-      <div class="kpi-cell">
-        <span class="kpi-lbl">${escapeHtml(t("kpiCost"))} (${escapeHtml(state.usageWindow.toUpperCase())})</span>
-        ${(() => {
-          const kc = resolveCostDisplay(u.est_cost, u.est_cost_usd, u.currency);
-          return `<strong class="kpi-val accent">${escapeHtml(fmtCurrency(kc.amount, kc.currency))}</strong>`;
-        })()}
-        <span class="kpi-sub">${escapeHtml(fmtTokens((u.total_input || 0) + (u.total_cache_read || 0) + (u.total_output || 0)))} tok</span>
-      </div>
-    </section>`;
-
-  // Live Cache Warmth & Context Meter panel
-  const convMeterActions = [];
-  if (hasMessageCap()) {
-    convMeterActions.push(
-      `<button type="button" class="btn-accent btn-xs" data-send-compact="1">${escapeHtml(t("sendCompact"))}</button>`
-    );
-  }
-  if (hasUpdateContextCap()) {
-    convMeterActions.push(
-      `<button type="button" class="btn-ghost btn-xs" data-attach-health="1">${escapeHtml(t("attachDiag"))}</button>`
-    );
-  }
-
-  const warmthPanelHtml = `
-    <section class="panel">
-      <div class="panel-head">
-        <h2 class="panel-title">${escapeHtml(t("warmthHeading"))}</h2>
-        <span class="mono-tag">${escapeHtml(ttlBadgeText)}</span>
-      </div>
-      <div class="meter-group">
-        <div class="meter-row">
-          <div class="meter-label-row">
-            <div class="meter-left">
-              <span style="font-size:11.5px;font-weight:600">${escapeHtml(t("contextBar"))}</span>
-              <span class="status-pill ${ctxState}">${ctxPct}%</span>
-            </div>
-            <span class="meter-readout">${escapeHtml(fmtTokens(ctxTok))} / ${escapeHtml(fmtTokens(ctxLim))}</span>
-          </div>
-          <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${ctxPct}">
-            <div class="meter-fill ${ctxState}" style="width:${Math.max(2, ctxPct)}%"></div>
-            <span class="meter-tick" style="left:70%" title="70%"></span>
-            <span class="meter-tick" style="left:88%" title="88%"></span>
-          </div>
-        </div>
-
-        <div class="meter-row">
-          <div class="meter-label-row">
-            <div class="meter-left">
-              <span style="font-size:11.5px;font-weight:600">${escapeHtml(t("cacheBar"))}</span>
-              <span id="cp-warmth-pill" class="status-pill ${w.status}">${escapeHtml(w.label)}</span>
-            </div>
-            <span id="cp-warmth-clock" class="meter-readout">${escapeHtml(fmtDurationSec(w.remaining))} / ${escapeHtml(fmtDurationSec(w.ttl))}</span>
-          </div>
-          <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="${w.ttl}" aria-valuenow="${w.remaining}">
-            <div id="cp-warmth-fill" class="meter-fill ${w.status}" style="width:${w.remaining === 0 ? 3 : w.pct}%"></div>
-            <span class="meter-tick" style="left:50%" title="50%"></span>
-          </div>
-        </div>
-      </div>
-      <div class="meter-foot">
-        <span id="cp-warmth-hint" class="meter-hint">${escapeHtml(w.hint)}</span>
-        ${convMeterActions.length ? `<div class="meter-actions">${convMeterActions.join("")}</div>` : ""}
-      </div>
-    </section>`;
-
-  // Subagent Watchdog Strip
-  const stalledCount = subs.filter((s) => s.stalled || String(s.state || "").toLowerCase() === "stalled").length;
-  const loopCount = subs.filter((s) => (s.crash_loop_count || 0) > 0 || String(s.state || "").toLowerCase() === "error_loop").length;
-  const activeCount = subs.filter((s) => !["done", "completed", "killed"].includes(String(s.state || "").toLowerCase())).length;
-
-  const subagentCardsHtml = subs.length
-    ? `<div class="subagent-list">
-        ${subs
-          .map((sub, idx) => {
-            const subState = String(sub.state || "").toLowerCase();
-            const isLoop = (sub.crash_loop_count || 0) > 0 || subState === "error_loop";
-            const isStalled = Boolean(sub.stalled) || subState === "stalled";
-            const cardCls = isLoop ? "crash-loop" : isStalled ? "stalled" : "";
-            const rescuePrompt = buildSubagentRescuePrompt(sub);
-            const showRescue = isLoop || isStalled;
-
-            let statePill = `<span class="status-pill muted">${escapeHtml(sub.state || "idle")}</span>`;
-            if (isLoop) {
-              statePill = `<span class="status-pill err">${escapeHtml(t("loopPill"))} ×${sub.crash_loop_count || 1}</span>`;
-            } else if (isStalled) {
-              statePill = `<span class="status-pill warn">${escapeHtml(t("stalledPill"))}</span>`;
-            } else if (subState === "active" || subState === "running" || subState === "working") {
-              statePill = `<span class="status-pill ok">${escapeHtml(sub.state)}</span>`;
-            }
-
-            const actionBtns = [];
-            if (showRescue) {
-              if (hasMessageCap()) {
-                actionBtns.push(
-                  `<button type="button" class="btn-danger btn-xs" data-rescue-send="${idx}">${escapeHtml(t("rescueSend"))}</button>`
-                );
-              }
-              if (hasUpdateContextCap()) {
-                actionBtns.push(
-                  `<button type="button" class="btn-ghost btn-xs" data-rescue-attach="${idx}">${escapeHtml(t("rescueAttach"))}</button>`
-                );
-              }
-              actionBtns.push(
-                `<button type="button" class="btn-ghost btn-xs" data-rescue-copy="${idx}">${escapeHtml(t("rescueCopy"))}</button>`
-              );
-            }
-
+  const quotaAlerts = Array.isArray(d?.quota_alerts) ? d.quota_alerts : [];
+  const alertsHtml = quotaAlerts.length
+    ? `<div class="alerts-drawer" data-quota-alerts="1" role="region" aria-label="Quota Alerts">
+        ${quotaAlerts
+          .map((al) => {
+            const sev = String(al?.severity || "info").toLowerCase();
+            const pillCls = mapSeverityPillCls(sev, al?.code);
+            const badgeText = mapAlertBadge(al?.code);
+            const showCompactQuick = al?.code === "zero_cache_streak" && hasMessageCap();
             return `
-              <div class="subagent-card ${cardCls}">
-                <div class="subagent-top">
-                  <div class="subagent-id-group">
-                    <span class="subagent-role">${escapeHtml(sub.role || "worker")}</span>
-                    <span class="subagent-id">#${escapeHtml(String(sub.id || idx).slice(0, 14))}</span>
+              <div class="alert-row ${escapeHtml(sev)}" data-alert-code="${escapeHtml(al?.code || "")}">
+                <div class="alert-copy">
+                  <div class="alert-head">
+                    <span class="status-pill ${pillCls}">${escapeHtml(badgeText)}</span>
+                    <span>${escapeHtml(al?.title || badgeText)}</span>
                   </div>
-                  <div class="subagent-right">
-                    ${statePill}
-                    <span class="mono-tag">${escapeHtml(fmtTokens(sub.context_tokens || 0))}</span>
-                  </div>
+                  ${al?.detail ? `<span class="alert-detail">${escapeHtml(al.detail)}</span>` : ""}
+                  ${al?.action_hint ? `<span class="alert-hint">${escapeHtml(al.action_hint)}</span>` : ""}
                 </div>
                 ${
-                  showRescue
-                    ? `<div class="subagent-actions">
-                        <span class="subagent-prompt-preview" title="${escapeHtml(rescuePrompt)}">${escapeHtml(rescuePrompt)}</span>
-                        <div class="subagent-btns">${actionBtns.join("")}</div>
-                      </div>`
+                  showCompactQuick
+                    ? `<button type="button" class="btn-danger btn-xs" data-send-compact="1">${escapeHtml(t("sendCompact"))}</button>`
                     : ""
                 }
               </div>`;
           })
           .join("")}
       </div>`
-    : `<div class="empty-state">${escapeHtml(t("subagentsEmpty"))}</div>`;
+    : "";
 
-  const subagentPanelHtml = `
-    <section class="panel">
-      <div class="panel-head">
-        <h2 class="panel-title">
-          <span>${escapeHtml(t("subagentsHeading"))}</span>
-          <span class="mono-tag">${subs.length}</span>
-        </h2>
-        <div style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap">
-          ${activeCount > 0 ? `<span class="status-pill ok">${activeCount} ${escapeHtml(t("activeBadge"))}</span>` : ""}
-          ${stalledCount > 0 ? `<span class="status-pill warn">${stalledCount} ${escapeHtml(t("stalledBadge"))}</span>` : ""}
-          ${loopCount > 0 ? `<span class="status-pill err">${loopCount} ${escapeHtml(t("loopBadge"))}</span>` : ""}
-        </div>
-      </div>
-      ${subagentCardsHtml}
-    </section>`;
-
-  // Multi-day Usage Ledger & Burn Audit Summary
-  const grade = mapAuditGrade(a.grade);
-  const findings = Array.isArray(a.top_findings) ? a.top_findings : [];
-  const daily = Array.isArray(u.daily) ? u.daily : [];
-
-  const usageAuditPanelHtml = `
-    <section class="panel">
-      <div class="panel-head">
-        <h2 class="panel-title">
-          <span>${escapeHtml(t("usageHeading"))}</span>
-          <span class="status-pill ${grade.cls}">${escapeHtml(grade.label)}</span>
-        </h2>
-        <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <div class="seg-inline" role="tablist" aria-label="Usage window">
-            ${WINDOWS.map(
-              (win) =>
-                `<button type="button" class="win-btn ${state.usageWindow === win ? "active" : ""}" data-uwin="${win}" ${state.refreshing ? "disabled" : ""}>${win.toUpperCase()}</button>`
-            ).join("")}
+  const statusStripHtml = `
+    <section class="panel status-strip" aria-label="Session Status">
+      <div class="gauge-grid">
+        <div class="gauge-cell">
+          <div class="gauge-row">
+            <div class="gauge-left">
+              <span class="gauge-label">${escapeHtml(t("cacheLabel"))}</span>
+              <span id="cp-warmth-pill" class="status-pill ${w.status}">${escapeHtml(w.label)}</span>
+              <span class="mono-tag">${escapeHtml(ttlBadgeText)}</span>
+            </div>
+            <span id="cp-warmth-clock" class="gauge-readout">${escapeHtml(fmtDurationSec(w.remaining))} / ${escapeHtml(fmtDurationSec(w.ttl))}</span>
           </div>
-          <div class="seg-inline" role="tablist" aria-label="Chart metric">
-            <button type="button" class="win-btn ${state.usageMetric === "cost" ? "active" : ""}" data-umetric="cost">${escapeHtml(t("metricCost"))}</button>
-            <button type="button" class="win-btn ${state.usageMetric === "tokens" ? "active" : ""}" data-umetric="tokens">${escapeHtml(t("metricTokens"))}</button>
+          <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="${w.ttl}" aria-valuenow="${w.remaining}">
+            <div id="cp-warmth-fill" class="meter-fill ${w.status}" style="width:${w.remaining === 0 ? 3 : w.pct}%"></div>
+            <span class="meter-tick" style="left:50%"></span>
+          </div>
+          <div class="gauge-sub">
+            <span>${cacheHitPct.toFixed(1)}% ${escapeHtml(t("cacheHitUnit"))}</span>
+            <span class="gauge-model" data-tip="${escapeHtml(modelName)}" data-tip-align="right">${escapeHtml(modelName)}</span>
           </div>
         </div>
-      </div>
 
-      <div class="usage-stats-row">
-        <div class="usage-mini">
-          <span>${escapeHtml(t("statInput"))}</span>
-          <strong>${escapeHtml(fmtTokens(u.total_input || 0))}</strong>
+        <div class="gauge-cell">
+          <div class="gauge-row">
+            <div class="gauge-left">
+              <span class="gauge-label">${escapeHtml(t("contextLabel"))}</span>
+              <span class="status-pill ${ctxState}">${ctxPct}%</span>
+            </div>
+            <span class="gauge-readout">${escapeHtml(fmtTokens(ctxTok))} / ${escapeHtml(fmtTokens(ctxLim))}</span>
+          </div>
+          <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${ctxPct}">
+            <div class="meter-fill ${ctxState}" style="width:${Math.max(2, ctxPct)}%"></div>
+            <span class="meter-tick" style="left:70%"></span>
+            <span class="meter-tick" style="left:88%"></span>
+          </div>
+          <div class="gauge-sub">
+            <span>${escapeHtml(pathBasename(d?.workspace || "") || currentProfile)}</span>
+            <span>${escapeHtml(currentProfile)}</span>
+          </div>
         </div>
-        <div class="usage-mini">
-          <span>${escapeHtml(t("statCacheRead"))}</span>
-          <strong style="color:var(--ok)">${escapeHtml(fmtTokens(u.total_cache_read || 0))}</strong>
-        </div>
-        <div class="usage-mini">
-          <span>${escapeHtml(t("statOutput"))}</span>
-          <strong>${escapeHtml(fmtTokens(u.total_output || 0))}</strong>
-        </div>
       </div>
-
-      ${renderUsageChartSvg(daily, u.currency || "USD")}
-
-      <div style="height:10px"></div>
-
-      <div class="audit-chips">
-        <span class="mono-tag">${escapeHtml(t("auditCache"))}: ${Number(a.cache_hit_pct ?? 0).toFixed(1)}%</span>
-        <span class="mono-tag">${escapeHtml(t("auditFirstEdit"))}: ${escapeHtml(fmtTokens(a.first_edit_p50_tokens || 0))}</span>
-        <span class="mono-tag">${escapeHtml(t("auditSplitDrop"))}: -${Number(a.split_cache_drop_pct ?? 0).toFixed(1)}%</span>
-      </div>
-
-      ${
-        findings.length
-          ? `<div class="audit-findings">
-              ${findings
-                .map(
-                  (f) => `<div class="finding-row"><span class="finding-dot ${grade.cls}"></span><span>${escapeHtml(f)}</span></div>`
-                )
-                .join("")}
-            </div>`
-          : `<div class="empty-state">${escapeHtml(t("findingsEmpty"))}</div>`
-      }
+      ${alertsHtml}
     </section>`;
 
-  // Recent WAL Transactions Quick List
-  const txListHtml = txs.length
-    ? `<div class="cp-tx-list">
-        ${txs
-          .map((tx) => {
-            const diffState = state.openDiffs.get(tx.tx_id);
-            const isConfirming = state.confirmRollbackTxId === tx.tx_id;
-            const isRolling = state.rollingBackTxId === tx.tx_id;
-            const isNative = String(tx.source || "").toLowerCase().includes("native");
+  // 2) Live Radar Attention Strip (Normal Collapses / Abnormal Auto-Surfaces)
+  const rs = d?.radar_summary || null;
+  const attentionItems = collectAttentionItems(d);
+  const subs = Array.isArray(d?.subagents) ? d.subagents : [];
+  const workingCnt = Number(
+    rs?.working ?? subs.filter((s) => ["active", "running", "working"].includes(String(s?.state || "").toLowerCase())).length
+  );
+  const waitingCnt = Number(rs?.waiting ?? 0);
+  const stalledCnt = Number(
+    rs?.stalled ?? attentionItems.filter((it) => it.state === "stalled").length
+  );
+  const errorCnt = Number(
+    rs?.error ?? attentionItems.filter((it) => it.state === "error" || it.state === "error_loop").length
+  );
 
-            let rbCtrl = "";
-            if (tx.rolled_back) {
-              rbCtrl = `<span class="status-pill muted">${escapeHtml(t("rolledBack"))}</span>`;
-            } else if (hasServerToolsCap()) {
-              if (isRolling) {
-                rbCtrl = `<button type="button" class="btn-danger btn-xs" disabled>…</button>`;
-              } else if (isConfirming) {
-                rbCtrl = `
-                  <button type="button" class="btn-ghost btn-xs" data-cancel-tx-rb="1">${escapeHtml(t("cancelBtn"))}</button>
-                  <button type="button" class="btn-danger solid btn-xs" data-confirm-tx-rb="${escapeHtml(tx.tx_id)}">${escapeHtml(t("confirmBtn"))}</button>`;
-              } else {
-                rbCtrl = `<button type="button" class="btn-danger btn-xs" data-arm-tx-rb="${escapeHtml(tx.tx_id)}">${escapeHtml(t("rollbackBtn"))}</button>`;
-              }
+  const countPills = [];
+  if (workingCnt > 0) countPills.push(`<span class="status-pill ok">${workingCnt} ${escapeHtml(t("radarWorking"))}</span>`);
+  if (waitingCnt > 0) countPills.push(`<span class="status-pill warn">${waitingCnt} ${escapeHtml(t("radarWaiting"))}</span>`);
+  if (stalledCnt > 0) countPills.push(`<span class="status-pill warn">${stalledCnt} ${escapeHtml(t("radarStalled"))}</span>`);
+  if (errorCnt > 0) countPills.push(`<span class="status-pill err">${errorCnt} ${escapeHtml(t("radarError"))}</span>`);
+  if (!countPills.length) {
+    countPills.push(`<span class="status-pill ok">${escapeHtml(t("radarAllHealthy"))}</span>`);
+  }
+
+  const attentionListHtml = attentionItems.length
+    ? `<div class="attention-list" data-radar-attention="1">
+        ${attentionItems
+          .map((item, idx) => {
+            const isErr = item.state.includes("err") || item.state.includes("loop");
+            const btns = [];
+            if (hasMessageCap()) {
+              btns.push(
+                `<button type="button" class="${isErr ? "btn-danger" : "btn-warn"} btn-xs" data-rescue-send="${idx}">${escapeHtml(isErr ? t("rescueBtn") : t("nudgeBtn"))}</button>`
+              );
             }
-
-            let drawerHtml = "";
-            if (diffState) {
-              if (diffState.loading) {
-                drawerHtml = `<div class="cp-tx-diff-drawer"><div class="empty-state">${escapeHtml(t("diffLoading"))}</div></div>`;
-              } else if (diffState.error) {
-                drawerHtml = `<div class="cp-tx-diff-drawer"><div class="empty-state">${escapeHtml(diffState.error)}</div></div>`;
-              } else {
-                const secs = parseUnifiedDiff(diffState.data?.diff_text || "", diffState.data?.files || []);
-                drawerHtml = `<div class="cp-tx-diff-drawer">${renderDiffSectionsHtml(
-                  secs,
-                  state.collapsedFiles,
-                  t("diffEmpty"),
-                  t("openFileTip")
-                )}</div>`;
-              }
+            if (hasUpdateContextCap()) {
+              btns.push(
+                `<button type="button" class="btn-ghost btn-xs" data-rescue-attach="${idx}">${escapeHtml(t("attachBtn"))}</button>`
+              );
             }
-
+            btns.push(
+              `<button type="button" class="btn-ghost btn-xs" data-rescue-copy="${idx}">${escapeHtml(t("copyBtn"))}</button>`
+            );
             return `
-              <div class="cp-tx-card">
-                <div class="cp-tx-row">
-                  <div class="cp-tx-main">
-                    <div class="cp-tx-top">
-                      <span class="cp-tx-id">${escapeHtml(tx.tx_id)}</span>
-                      <span class="status-pill ${isNative ? "indigo" : "info"}">${escapeHtml(tx.source || "hyper_edit")}</span>
-                    </div>
-                    <span class="cp-tx-summary" title="${escapeHtml(tx.summary || "")}">${escapeHtml(tx.summary || tx.tx_id)}</span>
-                    <span class="cp-tx-meta">${escapeHtml(fmtRelTime(tx.created_at, state.lang))} · ${Number(tx.files_count ?? (Array.isArray(tx.files) ? tx.files.length : 0))} ${escapeHtml(t("filesUnit"))}</span>
+              <div class="attention-card ${isErr ? "err" : ""}">
+                <div class="attention-main">
+                  <div class="attention-top">
+                    <span class="mono-tag">${escapeHtml(item.client.toUpperCase())}</span>
+                    <span class="status-pill ${isErr ? "err" : "warn"}">${escapeHtml(item.state)}</span>
+                    ${item.idle_secs > 0 ? `<span class="mono-tag">${escapeHtml(fmtDurationSec(item.idle_secs))}</span>` : ""}
+                    <span class="attention-title" data-tip="${escapeHtml(item.title)}" data-tip-align="left">${escapeHtml(item.title)}</span>
                   </div>
-                  <div class="cp-tx-actions">
-                    ${
-                      hasServerToolsCap()
-                        ? `<button type="button" class="btn-ghost btn-xs" data-toggle-tx-diff="${escapeHtml(tx.tx_id)}">${escapeHtml(diffState ? t("diffHide") : t("diffShow"))}</button>`
-                        : ""
-                    }
-                    ${rbCtrl}
-                  </div>
+                  <span class="attention-reason" data-tip="${escapeHtml(item.alert_reason)}" data-tip-align="left">${escapeHtml(item.alert_reason)}</span>
                 </div>
-                ${drawerHtml}
+                <div class="attention-actions">${btns.join("")}</div>
               </div>`;
           })
           .join("")}
       </div>`
-    : `<div class="empty-state">${escapeHtml(t("txEmpty"))}</div>`;
+    : "";
 
-  const txPanelHtml = `
-    <section class="panel">
-      <div class="panel-head">
-        <h2 class="panel-title">
-          <span>${escapeHtml(t("txHeading"))}</span>
-          <span class="mono-tag">${txs.length}</span>
-        </h2>
+  const radarStripCls = errorCnt > 0 ? "has-critical" : attentionItems.length > 0 ? "has-attention" : "";
+  const radarStripHtml = `
+    <section class="panel radar-strip ${radarStripCls}" aria-label="${escapeHtml(t("radarHeading"))}">
+      <div class="radar-head">
+        <span class="panel-title">${escapeHtml(t("radarHeading"))}</span>
+        <div class="radar-counts">${countPills.join("")}</div>
       </div>
-      ${txListHtml}
+      ${attentionListHtml}
+    </section>`;
+
+  // 3) 1-Click SEP-1865 Action Bar + Latest WAL Diff Drawer + Sidecar Hyper Deck Pointer
+  const txs = Array.isArray(d?.recent_txs) ? d.recent_txs : [];
+  const latestTx = txs[0] || null;
+  const actionButtons = [];
+  if (hasMessageCap()) {
+    actionButtons.push(
+      `<button type="button" class="btn-accent btn-xs" data-send-compact="1">${escapeHtml(t("sendCompact"))}</button>`
+    );
+    actionButtons.push(
+      `<button type="button" class="${attentionItems.length ? "btn-warn" : "btn-ghost"} btn-xs" data-stall-nudge="1">${escapeHtml(t("stallNudge"))}</button>`
+    );
+  }
+  if (hasUpdateContextCap()) {
+    actionButtons.push(
+      `<button type="button" class="btn-ghost btn-xs" data-attach-health="1">${escapeHtml(t("attachContext"))}</button>`
+    );
+  }
+  if (hasServerToolsCap() && latestTx?.tx_id) {
+    actionButtons.push(
+      `<button type="button" class="btn-ghost btn-xs" data-open-latest-diff="${escapeHtml(latestTx.tx_id)}">${escapeHtml(state.latestDiffOpen ? t("hideWalDiff") : t("latestWalDiff"))}</button>`
+    );
+  }
+
+  let latestTxDrawerHtml = "";
+  if (state.latestDiffOpen && latestTx && state.diffState) {
+    const isRolling = state.rollingBackTxId === latestTx.tx_id;
+    const isConfirming = state.confirmRollbackTxId === latestTx.tx_id;
+    let rbCtrl = "";
+    if (latestTx.rolled_back) {
+      rbCtrl = `<span class="status-pill muted">${escapeHtml(t("rolledBack"))}</span>`;
+    } else if (hasServerToolsCap()) {
+      if (isRolling) {
+        rbCtrl = `<button type="button" class="btn-danger btn-xs" disabled aria-busy="true">${SPINNER_SVG}<span>${escapeHtml(t("rollingBack"))}</span></button>`;
+      } else if (isConfirming) {
+        rbCtrl = `
+          <button type="button" class="btn-ghost btn-xs" data-cancel-tx-rb="1">${escapeHtml(t("cancelBtn"))}</button>
+          <button type="button" class="btn-danger solid btn-xs" data-confirm-tx-rb="${escapeHtml(latestTx.tx_id)}">${escapeHtml(state.preflightRequiresForce ? t("forceConfirmBtn") : t("confirmBtn"))}</button>`;
+      } else {
+        rbCtrl = `<button type="button" class="btn-danger btn-xs" data-arm-tx-rb="${escapeHtml(latestTx.tx_id)}">${escapeHtml(t("rollbackBtn"))}</button>`;
+      }
+    }
+
+    let diffContent = "";
+    if (state.diffState.loading) {
+      diffContent = `<div class="empty-state">${escapeHtml(t("diffLoading"))}</div>`;
+    } else if (state.diffState.error) {
+      diffContent = `<div class="empty-state">${escapeHtml(state.diffState.error)}</div>`;
+    } else {
+      const secs = parseUnifiedDiff(state.diffState.data?.diff_text || "", state.diffState.data?.files || []);
+      diffContent = renderDiffSectionsHtml(secs, state.collapsedFiles, t("diffEmpty"), t("openFileTip"));
+    }
+
+    latestTxDrawerHtml = `
+      <div class="tx-drawer">
+        <div class="tx-drawer-head">
+          <div class="tx-drawer-meta">
+            <span class="mono-tag">${escapeHtml(latestTx.tx_id)}</span>
+            <span>${escapeHtml(latestTx.summary || latestTx.tx_id)}</span>
+            <span>· ${escapeHtml(fmtRelTime(latestTx.created_at, state.lang))} · ${Number(latestTx.files_count ?? 0)}${escapeHtml(t("filesUnit"))}</span>
+          </div>
+          <div class="action-group">${rbCtrl}</div>
+        </div>
+        <div class="tx-drawer-body">${diffContent}</div>
+      </div>`;
+  }
+
+  const actionCardHtml = `
+    <section class="panel action-bar-card" aria-label="Quick Actions">
+      ${actionButtons.length ? `<div class="action-bar"><div class="action-group">${actionButtons.join("")}</div></div>` : ""}
+      ${latestTxDrawerHtml}
+      <div class="deck-pointer">
+        <div class="deck-pointer-copy">
+          <span>${escapeHtml(t("deckHint"))}</span>
+          <strong>${escapeHtml(t("deckOpenName"))}</strong>
+          <code class="deck-uri">${escapeHtml(HYPER_DECK_URI)}</code>
+        </div>
+        <button type="button" class="btn-ghost btn-xs" data-copy-deck-uri="${escapeHtml(HYPER_DECK_URI)}">${escapeHtml(t("copyUriBtn"))}</button>
+      </div>
     </section>`;
 
   rootEl.innerHTML = `
     <div class="cockpit-shell">
       ${headerHtml}
-      ${profileBarHtml}
-      ${kpiStripHtml}
-      <div class="cp-grid">
-        <div class="cp-stack">
-          ${warmthPanelHtml}
-          ${usageAuditPanelHtml}
-        </div>
-        <div class="cp-stack">
-          ${subagentPanelHtml}
-          ${txPanelHtml}
-        </div>
-      </div>
+      ${statusStripHtml}
+      ${radarStripHtml}
+      ${actionCardHtml}
     </div>`;
 }
 
-// Delegated click & hover interactions
+// Delegated interactions
 rootEl.addEventListener("click", async (ev) => {
   const langBtn = ev.target.closest("[data-set-lang]");
   if (langBtn) {
@@ -1054,7 +912,7 @@ rootEl.addEventListener("click", async (ev) => {
   }
 
   if (ev.target.closest("[data-refresh]")) {
-    fetchCockpitData(state.usageWindow);
+    fetchCockpitData();
     return;
   }
 
@@ -1069,6 +927,11 @@ rootEl.addEventListener("click", async (ev) => {
     return;
   }
 
+  if (ev.target.closest("[data-stall-nudge]")) {
+    sendConversationMessage(buildStallNudgePrompt(state.data), t("toastNudgeSent"));
+    return;
+  }
+
   if (ev.target.closest("[data-attach-health]")) {
     attachDiagnosticContext(buildHealthDiagText());
     return;
@@ -1077,9 +940,9 @@ rootEl.addEventListener("click", async (ev) => {
   const rescueSendBtn = ev.target.closest("[data-rescue-send]");
   if (rescueSendBtn) {
     const idx = Number(rescueSendBtn.getAttribute("data-rescue-send"));
-    const sub = state.data?.subagents?.[idx];
-    if (sub) {
-      sendConversationMessage(buildSubagentRescuePrompt(sub), t("toastRescueSent"));
+    const item = collectAttentionItems(state.data)[idx];
+    if (item) {
+      sendConversationMessage(buildItemNudgePrompt(item), t("toastRescueSent"));
     }
     return;
   }
@@ -1087,9 +950,9 @@ rootEl.addEventListener("click", async (ev) => {
   const rescueAttachBtn = ev.target.closest("[data-rescue-attach]");
   if (rescueAttachBtn) {
     const idx = Number(rescueAttachBtn.getAttribute("data-rescue-attach"));
-    const sub = state.data?.subagents?.[idx];
-    if (sub) {
-      attachDiagnosticContext(buildSubagentDiagText(sub));
+    const item = collectAttentionItems(state.data)[idx];
+    if (item) {
+      attachDiagnosticContext(buildItemDiagText(item));
     }
     return;
   }
@@ -1097,52 +960,46 @@ rootEl.addEventListener("click", async (ev) => {
   const rescueCopyBtn = ev.target.closest("[data-rescue-copy]");
   if (rescueCopyBtn) {
     const idx = Number(rescueCopyBtn.getAttribute("data-rescue-copy"));
-    const sub = state.data?.subagents?.[idx];
-    if (sub) {
-      const ok = await copyToClipboard(buildSubagentRescuePrompt(sub));
+    const item = collectAttentionItems(state.data)[idx];
+    if (item) {
+      const ok = await copyToClipboard(buildItemNudgePrompt(item));
       showToast(ok ? t("toastCopied") : t("toastCopyFail"));
     }
     return;
   }
 
-  const winBtn = ev.target.closest("[data-uwin]");
-  if (winBtn) {
-    const nextWin = winBtn.getAttribute("data-uwin") || "7d";
-    if (nextWin !== state.usageWindow) {
-      fetchCockpitData(nextWin);
-    }
-    return;
-  }
-
-  const metricBtn = ev.target.closest("[data-umetric]");
-  if (metricBtn) {
-    state.usageMetric = metricBtn.getAttribute("data-umetric") === "tokens" ? "tokens" : "cost";
-    render();
-    return;
-  }
-
-  const diffBtn = ev.target.closest("[data-toggle-tx-diff]");
-  if (diffBtn) {
-    toggleTxDiff(diffBtn.getAttribute("data-toggle-tx-diff") || "");
+  const latestDiffBtn = ev.target.closest("[data-open-latest-diff]");
+  if (latestDiffBtn) {
+    toggleLatestTxDiff(latestDiffBtn.getAttribute("data-open-latest-diff") || "");
     return;
   }
 
   const armRb = ev.target.closest("[data-arm-tx-rb]");
   if (armRb) {
-    state.confirmRollbackTxId = armRb.getAttribute("data-arm-tx-rb") || "";
-    render();
+    armTxRollback(armRb.getAttribute("data-arm-tx-rb") || "");
     return;
   }
 
   if (ev.target.closest("[data-cancel-tx-rb]")) {
-    state.confirmRollbackTxId = "";
-    render();
+    if (!rollbackInFlightLock) {
+      state.confirmRollbackTxId = "";
+      state.preflightRequiresForce = false;
+      render();
+    }
     return;
   }
 
   const confirmRb = ev.target.closest("[data-confirm-tx-rb]");
   if (confirmRb) {
     performTxRollback(confirmRb.getAttribute("data-confirm-tx-rb") || "");
+    return;
+  }
+
+  const copyDeckBtn = ev.target.closest("[data-copy-deck-uri]");
+  if (copyDeckBtn) {
+    const uri = copyDeckBtn.getAttribute("data-copy-deck-uri") || HYPER_DECK_URI;
+    const ok = await copyToClipboard(uri);
+    showToast(ok ? t("toastUriCopied") : t("toastCopyFail"));
     return;
   }
 
@@ -1164,28 +1021,9 @@ rootEl.addEventListener("click", async (ev) => {
   }
 });
 
-rootEl.addEventListener("mouseover", (ev) => {
-  const bar = ev.target.closest("[data-day-idx]");
-  if (!bar) return;
-  const idx = Number(bar.getAttribute("data-day-idx"));
-  if (!Number.isFinite(idx) || idx === state.hoveredDayIdx) return;
-  state.hoveredDayIdx = idx;
-  const daily = state.data?.usage?.daily || [];
-  const d = daily[idx];
-  const readout = document.getElementById("cp-chart-readout");
-  if (d && readout) {
-    const dc = resolveCostDisplay(d.cost, d.cost_usd, state.data?.usage?.currency);
-    readout.textContent = `${d.date || ""} · ${fmtTokens(d.tokens || 0)} · ${Number(d.cache_hit_pct || 0).toFixed(0)}% · ${fmtCurrency(dc.amount, dc.currency)}`;
-  }
-});
-
 // Register all handlers BEFORE app.connect()
-app.ontoolinput = (params) => {
+app.ontoolinput = () => {
   state.receivedToolInput = true;
-  const args = params?.arguments || {};
-  if (args.usage_window && WINDOWS.includes(String(args.usage_window).toLowerCase())) {
-    state.usageWindow = String(args.usage_window).toLowerCase();
-  }
   state.cancelled = false;
   if (!state.data) {
     state.loading = true;
@@ -1205,7 +1043,7 @@ app.ontoolresult = (result) => {
   if (sc) {
     applyCockpitPayload(sc);
   } else if (hasServerToolsCap()) {
-    fetchCockpitData(state.usageWindow);
+    fetchCockpitData();
   } else {
     state.loading = false;
     state.errorText = extractTextContent(result) || "No telemetry payload received.";
@@ -1240,13 +1078,11 @@ async function boot() {
     }
     render();
 
-    // Live 1s cache warmth countdown tick (lightweight DOM-only update)
     setInterval(updateLiveWarmthDom, 1000);
 
-    // If host opened the view without delivering toolinput/toolresult, fetch on demand
     setTimeout(() => {
       if (!state.receivedToolResult && !state.receivedToolInput && !state.data && hasServerToolsCap()) {
-        fetchCockpitData(state.usageWindow);
+        fetchCockpitData();
       }
     }, 800);
   } catch (err) {

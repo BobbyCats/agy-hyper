@@ -5,6 +5,61 @@ import SwiftUI
 
 // MARK: - Daemon JSON Contracts
 
+struct QuotaAlertItem: Decodable, Identifiable, Equatable {
+    let code: String
+    let severity: String
+    let title: String
+    let detail: String
+    let action_hint: String?
+    let session_id: String?
+    let metric_value: Double?
+
+    var id: String { "\(code)-\(session_id ?? title)" }
+
+    var isAbnormal: Bool {
+        let s = severity.lowercased()
+        return s == "critical" || s == "warning"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code, severity, title, detail, action_hint, session_id, metric_value
+    }
+
+    init(
+        code: String,
+        severity: String,
+        title: String,
+        detail: String,
+        action_hint: String? = nil,
+        session_id: String? = nil,
+        metric_value: Double? = nil
+    ) {
+        self.code = code
+        self.severity = severity
+        self.title = title
+        self.detail = detail
+        self.action_hint = action_hint
+        self.session_id = session_id
+        self.metric_value = metric_value
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.code = (try? c.decodeIfPresent(String.self, forKey: .code)) ?? ""
+        self.severity = (try? c.decodeIfPresent(String.self, forKey: .severity)) ?? "info"
+        self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        self.detail = (try? c.decodeIfPresent(String.self, forKey: .detail)) ?? ""
+        self.action_hint = try? c.decodeIfPresent(String.self, forKey: .action_hint)
+        self.session_id = try? c.decodeIfPresent(String.self, forKey: .session_id)
+        self.metric_value = try? c.decodeIfPresent(Double.self, forKey: .metric_value)
+    }
+}
+
+struct SnapshotAlertsPayload: Decodable, Equatable {
+    let quota_alerts: [QuotaAlertItem]?
+    let orchestrator_active: Bool?
+}
+
 struct RadarSessionItem: Decodable, Identifiable, Equatable {
     let id: String
     let client: String
@@ -29,6 +84,36 @@ struct SessionRadarPayload: Decodable, Equatable {
     let glyph_style: String?
     let attention_items: [RadarSessionItem]
     let recent_items: [RadarSessionItem]
+    let quota_alerts: [QuotaAlertItem]?
+    let orchestrator_active: Bool?
+
+    init(
+        ok: Bool,
+        waiting_count: Int,
+        stalled_count: Int,
+        unread_count: Int,
+        running_count: Int,
+        sound_enabled: Bool,
+        ui_language: String?,
+        glyph_style: String?,
+        attention_items: [RadarSessionItem],
+        recent_items: [RadarSessionItem],
+        quota_alerts: [QuotaAlertItem]? = nil,
+        orchestrator_active: Bool? = nil
+    ) {
+        self.ok = ok
+        self.waiting_count = waiting_count
+        self.stalled_count = stalled_count
+        self.unread_count = unread_count
+        self.running_count = running_count
+        self.sound_enabled = sound_enabled
+        self.ui_language = ui_language
+        self.glyph_style = glyph_style
+        self.attention_items = attention_items
+        self.recent_items = recent_items
+        self.quota_alerts = quota_alerts
+        self.orchestrator_active = orchestrator_active
+    }
 }
 
 struct DaemonEnvelope<T: Decodable>: Decodable {
@@ -167,6 +252,11 @@ enum HyperUdsClient {
         return try? JSONDecoder().decode(DaemonEnvelope<SessionRadarPayload>.self, from: raw).data
     }
 
+    static func fetchSnapshotAlerts() -> SnapshotAlertsPayload? {
+        guard let raw = sendRaw(#"{"op":"snapshot"}"#) else { return nil }
+        return try? JSONDecoder().decode(DaemonEnvelope<SnapshotAlertsPayload>.self, from: raw).data
+    }
+
     static func sendJson(_ obj: [String: Any]) {
         if let data = try? JSONSerialization.data(withJSONObject: obj),
            let s = String(data: data, encoding: .utf8) {
@@ -180,16 +270,23 @@ enum HyperUdsClient {
 @MainActor
 final class RadarStore: ObservableObject {
     @Published var payload: SessionRadarPayload?
+    @Published var quotaAlerts: [QuotaAlertItem] = []
+    @Published var orchestratorActive: Bool = false
     @Published var lang: String
     @Published var glyphStyle: String = "waveform"
     @Published var isSyncingTitles: Bool = false
     let i18n = SharedLocalizer()
+    private var lastAlertFetchAt: Date = .distantPast
+
+    var abnormalAlerts: [QuotaAlertItem] {
+        quotaAlerts.filter { $0.isAbnormal }
+    }
 
     init() {
         self.lang = SharedLocalizer.detectSystemLanguage()
     }
 
-    func refresh() {
+    func refresh(forceAlerts: Bool = false) {
         let fetched = HyperUdsClient.fetchRadar()
         if let p = fetched {
             let resolved = i18n.resolveLanguage(p.ui_language)
@@ -197,6 +294,23 @@ final class RadarStore: ObservableObject {
             if let gs = p.glyph_style, !gs.isEmpty, glyphStyle != gs {
                 glyphStyle = gs
             }
+            if p.quota_alerts != nil || p.orchestrator_active != nil {
+                let nextAlerts = p.quota_alerts ?? []
+                let nextOrch = p.orchestrator_active ?? false
+                if quotaAlerts != nextAlerts { quotaAlerts = nextAlerts }
+                if orchestratorActive != nextOrch { orchestratorActive = nextOrch }
+            } else if forceAlerts || Date().timeIntervalSince(lastAlertFetchAt) >= 6.0 {
+                lastAlertFetchAt = Date()
+                if let snapAlerts = HyperUdsClient.fetchSnapshotAlerts() {
+                    let nextAlerts = snapAlerts.quota_alerts ?? []
+                    let nextOrch = snapAlerts.orchestrator_active ?? false
+                    if quotaAlerts != nextAlerts { quotaAlerts = nextAlerts }
+                    if orchestratorActive != nextOrch { orchestratorActive = nextOrch }
+                }
+            }
+        } else {
+            if !quotaAlerts.isEmpty { quotaAlerts = [] }
+            if orchestratorActive { orchestratorActive = false }
         }
         if payload != fetched {
             payload = fetched
@@ -454,6 +568,13 @@ struct MenuBarStatusCapsule: View {
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.primary)
             }
+
+            if let topAlert = store.abnormalAlerts.first {
+                let isCritical = topAlert.severity.lowercased() == "critical"
+                Circle()
+                    .fill(isCritical ? RadarPalette.color(for: "stalled") : RadarPalette.color(for: "waiting"))
+                    .frame(width: 5.5, height: 5.5)
+            }
         }
         .padding(.horizontal, 4)
         .frame(height: 22)
@@ -621,6 +742,64 @@ struct SummaryChip: View {
     }
 }
 
+struct QuotaAlertBannerView: View {
+    let alerts: [QuotaAlertItem]
+    @ObservedObject var store: RadarStore
+
+    var body: some View {
+        if let primary = alerts.first(where: { $0.severity.lowercased() == "critical" }) ?? alerts.first {
+            let isCritical = primary.severity.lowercased() == "critical"
+            let tint = isCritical ? RadarPalette.color(for: "stalled") : RadarPalette.color(for: "waiting")
+            let tagText = isCritical ? store.t("menubar.alert_critical_tag") : store.t("menubar.alert_warning_tag")
+            let extraCount = max(0, alerts.count - 1)
+            let headline = primary.title.isEmpty ? primary.code : primary.title
+            let subline = primary.action_hint?.isEmpty == false ? (primary.action_hint ?? "") : primary.detail
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(systemName: isCritical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(tagText)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(tint.opacity(0.16)))
+                    Text(headline)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if extraCount > 0 {
+                        Text(store.t("menubar.alert_more", ["count": "\(extraCount)"]))
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if !subline.isEmpty {
+                    Text(subline)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .fill(tint.opacity(0.10))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .strokeBorder(tint.opacity(0.34), lineWidth: 1)
+            )
+        }
+    }
+}
+
 struct RadarPopoverRootView: View {
     @ObservedObject var store: RadarStore
     let onSelectSession: (RadarSessionItem, Bool) -> Void
@@ -651,6 +830,14 @@ struct RadarPopoverRootView: View {
                     Text(store.t("menubar.title"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
+                    if store.orchestratorActive {
+                        Text(store.t("menubar.orchestrator_badge"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.indigo)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.indigo.opacity(0.14)))
+                    }
                 }
 
                 Spacer(minLength: 6)
@@ -809,6 +996,11 @@ struct RadarPopoverRootView: View {
                     )
                 }
 
+                // Auto-surface concise abnormal alert banner ONLY when warning/critical alerts exist
+                if !store.abnormalAlerts.isEmpty {
+                    QuotaAlertBannerView(alerts: store.abnormalAlerts, store: store)
+                }
+
                 Divider().opacity(0.5)
 
                 let attSlice = Array(p.attention_items.prefix(5))
@@ -951,7 +1143,7 @@ final class RadarBarDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            store.refresh()
+            store.refresh(forceAlerts: true)
             syncStatusLength()
             popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
             if let win = popover.contentViewController?.view.window {

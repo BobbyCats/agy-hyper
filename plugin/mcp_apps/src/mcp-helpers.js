@@ -31,6 +31,8 @@ export const BRAND_LOGO_SVG = `
   <rect x="26" y="62" width="15" height="4" rx="2" fill="#38BDF8"/>
 </svg>`;
 
+export const SPINNER_SVG = `<svg class="spinning" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+
 export function applyHostContext(ctx) {
   if (!ctx || typeof ctx !== "object") return;
   if (ctx.theme === "light" || ctx.theme === "dark") {
@@ -353,7 +355,7 @@ export function renderDiffSectionsHtml(sections, collapsedSet, emptyLabel, openT
       const chevron = isCollapsed ? "▸" : "▾";
       const fileAttr = sec.abs_path ? `data-open-file="${escapeHtml(sec.abs_path)}"` : "";
       const pathBtn = sec.abs_path
-        ? `<button type="button" class="file-link-btn" ${fileAttr} title="${escapeHtml(openTitle + ": " + sec.abs_path)}">
+        ? `<button type="button" class="file-link-btn" ${fileAttr} data-tip="${escapeHtml(openTitle + ": " + sec.abs_path)}" data-tip-align="left" aria-label="${escapeHtml(openTitle + ": " + sec.path)}">
              <span class="file-link-path">${escapeHtml(sec.path)}</span>
              <svg class="file-link-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
            </button>`

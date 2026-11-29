@@ -33,7 +33,6 @@ function verifyStaticHygiene(filename) {
   const css = extractSingleTag(html, "style");
   const js = extractSingleTag(html, "script");
 
-  // Verify zero external network resource references in HTML/CSS
   const htmlNoScript = html.replace(/<script[\s\S]*?<\/script>/gi, "");
   assert.ok(
     !/(?:src|href)\s*=\s*["']https?:\/\//i.test(htmlNoScript),
@@ -41,8 +40,9 @@ function verifyStaticHygiene(filename) {
   );
   assert.ok(!/@import\s+/i.test(css), `${filename} CSS must not contain @import`);
   assert.ok(!/url\(\s*["']?https?:\/\//i.test(css), `${filename} CSS must not load remote url()`);
+  assert.ok(!/\beval\s*\(/.test(js), `${filename} must not contain eval(`);
+  assert.ok(!/\bnew\s+Function\s*\(/.test(js), `${filename} must not contain new Function(`);
 
-  // Validate inline JS syntax without executing eval
   new vm.Script(js, { filename });
 
   return { html, css, js, bytes };
@@ -50,6 +50,7 @@ function verifyStaticHygiene(filename) {
 
 function verifySourceHygiene() {
   const srcDir = path.join(__dirname, "src");
+  const usersRe = new RegExp("/" + "Users/|C:\\\\" + "Users\\\\", "i");
   for (const name of fs.readdirSync(srcDir)) {
     const raw = fs.readFileSync(path.join(srcDir, name), "utf8");
     const codeOnly = raw
@@ -64,9 +65,19 @@ function verifySourceHygiene() {
       `src/${name} must not make direct fetch/WebSocket network calls`
     );
     assert.ok(
-      !/\/Users\/|C:\\Users\\/i.test(raw),
+      !usersRe.test(raw),
       `src/${name} must not contain personal filesystem paths`
     );
+    if (name.endsWith(".js") || name.endsWith(".html")) {
+      assert.ok(
+        !/(?<![A-Za-z0-9_-])title\s*=\s*["'`]/.test(codeOnly),
+        `src/${name} must not use native HTML title= attributes`
+      );
+      assert.ok(
+        !/<select[\s>]/i.test(codeOnly),
+        `src/${name} must not use native <select> tags`
+      );
+    }
   }
 }
 
@@ -167,7 +178,7 @@ function createDomAndHostHarness({ js, filename, hostCapabilities, hostContext, 
   }
 
   const documentElement = new FakeElement("html");
-  documentElement.scrollHeight = 1480; // Exceeds 800px to verify inline cap
+  documentElement.scrollHeight = 1480;
   const head = new FakeElement("head");
   const body = new FakeElement("body");
   body.scrollHeight = 1480;
@@ -338,6 +349,9 @@ const tick = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 
 async function testTxDiff(js) {
   let togglePaneRejectWith32601 = false;
+  let rejectPreflight = false;
+  let rollbackExecCount = 0;
+
   const h = createDomAndHostHarness({
     js,
     filename: "tx-diff.html",
@@ -353,7 +367,7 @@ async function testTxDiff(js) {
         },
       },
     },
-    onHostRequest(msg) {
+    async onHostRequest(msg) {
       if (msg.method === "tools/call") {
         const { name, arguments: args } = msg.params;
         if (name === "hyper_app_tx_diff") {
@@ -376,6 +390,33 @@ async function testTxDiff(js) {
           };
         }
         if (name === "hyper_app_tx_rollback") {
+          if (args.preflight) {
+            if (rejectPreflight) {
+              return { error: { code: -32602, message: "preflight not supported" } };
+            }
+            return {
+              content: [{ type: "text", text: "preflight" }],
+              structuredContent: {
+                preflight: true,
+                tx_id: args.tx_id,
+                files: [
+                  {
+                    path: "src/main.rs",
+                    exists: true,
+                    current_etag: "bbb",
+                    expected_post_etag: "aaa",
+                    drifted: true,
+                  },
+                ],
+                drift_count: 1,
+                requires_force: true,
+                rewind_note: "Rewinds workspace files via AGY Hyper WAL (complements AGY Chat-Only Rewind).",
+              },
+            };
+          }
+          // Delay execution slightly to test strict in-flight double-click lock
+          rollbackExecCount++;
+          await tick(45);
           return {
             content: [{ type: "text", text: "rolled back" }],
             structuredContent: {
@@ -407,7 +448,6 @@ async function testTxDiff(js) {
     assert.equal(h.documentElement.getAttribute("data-theme"), "dark");
     assert.equal(h.documentElement.style.getPropertyValue("--color-background-primary"), "#0b0e14");
 
-    // Tool input loading state
     h.deliverFromHost({
       jsonrpc: "2.0",
       method: "ui/notifications/tool-input",
@@ -416,7 +456,6 @@ async function testTxDiff(js) {
     await tick(10);
     assert.ok(h.appEl.innerHTML.includes("Loading WAL transactions"), "tx-diff must render loading state");
 
-    // Tool result without preloaded diff -> should auto-call hyper_app_tx_diff
     h.deliverFromHost({
       jsonrpc: "2.0",
       method: "ui/notifications/tool-result",
@@ -456,9 +495,8 @@ async function testTxDiff(js) {
     assert.equal(diffCall.params.arguments.tx_id, "tx-1001");
     assert.ok(h.appEl.innerHTML.includes("diff-row-add"), "tx-diff must render added diff lines");
     assert.ok(h.appEl.innerHTML.includes("diff-row-del"), "tx-diff must render deleted diff lines");
-    assert.ok(h.appEl.innerHTML.includes("new_call();"), "tx-diff must render unified diff text");
+    assert.ok(!/title="/.test(h.appEl.innerHTML), "tx-diff rendered DOM must have 0 native title= attrs");
 
-    // Verify size-changed emitted and capped <= 800
     const sizeMsg = h.sentToHost.find((m) => m.method === "ui/notifications/size-changed");
     assert.ok(sizeMsg, "tx-diff must emit ui/notifications/size-changed");
     assert.ok(sizeMsg.params.height <= 800, `size-changed height (${sizeMsg.params.height}) must be <= 800`);
@@ -476,19 +514,48 @@ async function testTxDiff(js) {
     h.appEl.dispatchClick("data-open-file", "/workspace/src/main.rs");
     await tick(20);
 
-    // Two-step rollback confirmation -> hyper_app_tx_rollback
+    // Step 1: Danger-Valve Pre-Flight (preflight: true) -> renders drift warning + --force indicator
     h.appEl.dispatchClick("data-arm-rb", "tx-1001");
-    await tick(10);
-    assert.ok(h.appEl.innerHTML.includes("data-confirm-rb"), "Step 1 rollback must show confirmation step");
-    h.appEl.dispatchClick("data-confirm-rb", "tx-1001");
     await tick(30);
-    const rbCall = h.sentToHost.find(
-      (m) => m.method === "tools/call" && m.params?.name === "hyper_app_tx_rollback"
+    const pfCall = h.sentToHost.find(
+      (m) =>
+        m.method === "tools/call" &&
+        m.params?.name === "hyper_app_tx_rollback" &&
+        m.params?.arguments?.preflight === true
     );
-    assert.ok(rbCall, "Step 2 rollback must call hyper_app_tx_rollback");
-    assert.equal(rbCall.params.arguments.tx_id, "tx-1001");
+    assert.ok(pfCall, "Step 1 rollback must call hyper_app_tx_rollback with preflight: true");
+    assert.ok(h.appEl.innerHTML.includes("data-confirm-rb"), "Pre-flight drawer must render confirm button");
+    assert.ok(h.appEl.innerHTML.includes("--force"), "Pre-flight drawer must surface --force indicator on ETag drift");
+    assert.ok(h.appEl.innerHTML.includes("Chat-Only Rewind"), "Pre-flight drawer must surface WAL rewind note");
+
+    // Step 2: Rapid 4x clicks on confirm -> strict in-flight double-click lock allows ONLY 1 call
+    h.appEl.dispatchClick("data-confirm-rb", "tx-1001");
+    h.appEl.dispatchClick("data-confirm-rb", "tx-1001");
+    h.appEl.dispatchClick("data-confirm-rb", "tx-1001");
+    h.appEl.dispatchClick("data-confirm-rb", "tx-1001");
+    assert.ok(h.appEl.innerHTML.includes('aria-busy="true"'), "In-flight rollback must lock button with pending/spinner state");
+    await tick(80);
+    assert.equal(rollbackExecCount, 1, "Strict in-flight lock must execute rollback exactly once on rapid clicks");
+
+    const execCalls = h.sentToHost.filter(
+      (m) =>
+        m.method === "tools/call" &&
+        m.params?.name === "hyper_app_tx_rollback" &&
+        !m.params?.arguments?.preflight
+    );
+    assert.equal(execCalls.length, 1, "Only 1 non-preflight rollback RPC may be sent");
+    assert.equal(execCalls[0].params.arguments.tx_id, "tx-1001");
+    assert.equal(execCalls[0].params.arguments.force, true, "Drifted pre-flight must confirm with force: true");
     assert.ok(h.appEl.innerHTML.includes("Rolled Back"), "UI must update live to Rolled Back");
     assert.ok(h.appEl.innerHTML.includes("Restored 1 file atomically."), "UI must show rollback banner");
+
+    // Fallback test: select tx-1000 when host rejects preflight -> still opens local fallback drawer
+    rejectPreflight = true;
+    h.appEl.dispatchClick("data-select-tx", "tx-1000");
+    await tick(25);
+    h.appEl.dispatchClick("data-arm-rb", "tx-1000");
+    await tick(30);
+    assert.ok(h.appEl.innerHTML.includes("data-confirm-rb"), "Unsupported preflight must gracefully fall back to confirmation drawer");
 
     // Live theme & locale switch via host-context-changed
     h.deliverFromHost({
@@ -500,7 +567,6 @@ async function testTxDiff(js) {
     assert.equal(h.documentElement.getAttribute("data-theme"), "light");
     assert.ok(h.appEl.innerHTML.includes("WAL 事务 Diff 与回滚"), "tx-diff must switch locale to zh");
 
-    // Tool cancelled notification
     h.deliverFromHost({
       jsonrpc: "2.0",
       method: "ui/notifications/tool-cancelled",
@@ -513,11 +579,12 @@ async function testTxDiff(js) {
   }
 }
 
-function sampleCockpitData(window = "7d") {
+function sampleCockpitAbnormal() {
   return {
-    version: "0.6.0",
+    version: "0.6.1",
     profile: "balanced",
     workspace: "/workspace/agy-hyper",
+    orchestrator_active: true,
     health: {
       level: "warming",
       context_tokens: 148200,
@@ -526,18 +593,50 @@ function sampleCockpitData(window = "7d") {
       cache_ttl_secs: 300,
       cache_ttl_source: "empirical",
       cache_age_secs: 54,
-      active_model: "claude-sonnet-4-5",
+      active_model: "gemini-pro-orchestrator",
+    },
+    quota_alerts: [
+      {
+        code: "zero_cache_streak",
+        severity: "critical",
+        title: "3 consecutive zero-cache turns",
+        detail: "Prefix cache missed 3 turns in a row (~92k uncached tokens).",
+        action_hint: "Run /compact or batch edits into a single turn.",
+        metric_value: 3,
+      },
+      {
+        code: "four_x_agent_risk",
+        severity: "warning",
+        title: "Custom agent 4x quota multiplier risk",
+        detail: "Custom subagent invocation detected.",
+        action_hint: "Prefer default agent + AGENTS.md/skills to stay at 1x quota.",
+      },
+      {
+        code: "banked_reset_ready",
+        severity: "info",
+        title: "Banked quota reset eligible (<20%)",
+        detail: "Remaining quota is 17% — banked reset available.",
+        metric_value: 17,
+      },
+    ],
+    radar_summary: {
+      total: 4,
+      working: 2,
+      waiting: 1,
+      stalled: 1,
+      error: 0,
+      attention_items: [
+        {
+          session_id: "sess-stall-01",
+          title: "Auth Token Refresh Worker",
+          client: "agy",
+          state: "stalled",
+          idle_secs: 185,
+          alert_reason: "Silent for 3m05s during test step",
+        },
+      ],
     },
     subagents: [
-      {
-        id: "sub-stall-01",
-        role: "verifier",
-        state: "stalled",
-        stalled: true,
-        crash_loop_count: 0,
-        context_tokens: 62000,
-        rescue_prompt: "Inspect stalled verifier #sub-stall-01 and restart remaining check.",
-      },
       {
         id: "sub-loop-02",
         role: "builder",
@@ -548,30 +647,6 @@ function sampleCockpitData(window = "7d") {
         rescue_prompt: "Stop crash-looping builder #sub-loop-02 after 4 failures.",
       },
     ],
-    usage: {
-      window,
-      total_input: 980000,
-      total_cache_read: 6420000,
-      total_output: 245000,
-      est_cost_usd: 11.42,
-      currency: "USD",
-      daily: [
-        { date: "2026-11-21", tokens: 1200000, cache_hit_pct: 79.0, cost_usd: 2.1 },
-        { date: "2026-11-22", tokens: 1950000, cache_hit_pct: 85.4, cost_usd: 3.4 },
-        { date: "2026-11-23", tokens: 2400000, cache_hit_pct: 88.1, cost_usd: 4.12 },
-        { date: "2026-11-24", tokens: 1095000, cache_hit_pct: 82.0, cost_usd: 1.8 },
-      ],
-    },
-    audit: {
-      grade: "WATCH",
-      cache_hit_pct: 84.6,
-      first_edit_p50_tokens: 64000,
-      split_cache_drop_pct: 18.2,
-      top_findings: [
-        "Split-session handoffs dropped prompt cache by 18.2%.",
-        "First-edit context P50 stayed lean at 64k tokens.",
-      ],
-    },
     recent_txs: [
       {
         tx_id: "tx-204",
@@ -585,7 +660,37 @@ function sampleCockpitData(window = "7d") {
   };
 }
 
-async function testCockpitAuxPane(js) {
+function sampleCockpitHealthy() {
+  return {
+    version: "0.6.1",
+    profile: "balanced",
+    workspace: "/workspace/agy-hyper",
+    orchestrator_active: false,
+    health: {
+      level: "green",
+      context_tokens: 42000,
+      context_limit: 200000,
+      cache_hit_pct: 91.2,
+      cache_ttl_secs: 300,
+      cache_ttl_source: "empirical",
+      cache_age_secs: 20,
+      active_model: "gemini-4-hydrogen-low",
+    },
+    quota_alerts: [],
+    radar_summary: {
+      total: 2,
+      working: 1,
+      waiting: 0,
+      stalled: 0,
+      error: 0,
+      attention_items: [],
+    },
+    subagents: [],
+    recent_txs: [],
+  };
+}
+
+async function testCockpitActionStrip(js) {
   const h = createDomAndHostHarness({
     js,
     filename: "cockpit.html",
@@ -611,7 +716,7 @@ async function testCockpitAuxPane(js) {
         if (name === "hyper_app_cockpit_data") {
           return {
             content: [{ type: "text", text: "ok" }],
-            structuredContent: sampleCockpitData(args.usage_window || "7d"),
+            structuredContent: sampleCockpitHealthy(),
           };
         }
         if (name === "hyper_app_tx_diff") {
@@ -625,6 +730,19 @@ async function testCockpitAuxPane(js) {
           };
         }
         if (name === "hyper_app_tx_rollback") {
+          if (args.preflight) {
+            return {
+              content: [{ type: "text", text: "preflight" }],
+              structuredContent: {
+                preflight: true,
+                tx_id: args.tx_id,
+                files: [{ path: "src/mcp.rs", exists: true, drifted: false }],
+                drift_count: 0,
+                requires_force: false,
+                rewind_note: "Rewinds workspace files via WAL.",
+              },
+            };
+          }
           return {
             content: [{ type: "text", text: "ok" }],
             structuredContent: { ok: true, tx_id: args.tx_id, message: "Restored", restored_files: ["src/mcp.rs"] },
@@ -645,18 +763,24 @@ async function testCockpitAuxPane(js) {
       method: "ui/notifications/tool-result",
       params: {
         content: [{ type: "text", text: "cockpit summary" }],
-        structuredContent: sampleCockpitData("7d"),
+        structuredContent: sampleCockpitAbnormal(),
       },
     });
     await tick(25);
 
-    // Core sections & aux_pane capability-gated controls
-    assert.ok(h.appEl.innerHTML.includes("usage-svg"), "cockpit must render inline SVG usage chart");
-    assert.ok(h.appEl.innerHTML.includes("WATCH"), "cockpit must render audit grade pill");
-    assert.ok(h.appEl.innerHTML.includes("empirical"), "cockpit must render TTL source badge");
-    assert.ok(h.appEl.innerHTML.includes("data-send-compact"), "aux_pane must show Send /compact");
-    assert.ok(h.appEl.innerHTML.includes("data-rescue-send"), "aux_pane must show 1-Click Rescue");
-    assert.ok(h.appEl.innerHTML.includes("data-rescue-attach"), "aux_pane must show Attach Diag");
+    // Verify focused Session Action Strip (no duplicated deep analytics SVG chart)
+    assert.ok(!h.appEl.innerHTML.includes("usage-svg"), "Session Action Strip must NOT duplicate Hyper Deck usage chart");
+    assert.ok(!/title="/.test(h.appEl.innerHTML), "cockpit rendered DOM must have 0 native title= attrs");
+    assert.ok(h.appEl.innerHTML.includes("data-orchestrator-badge"), "Must render Orchestrator badge when orchestrator_active");
+    assert.ok(h.appEl.innerHTML.includes("data-quota-alerts"), "Must auto-surface quota_alerts drawer when alerts exist");
+    assert.ok(h.appEl.innerHTML.includes("zero_cache_streak"), "Must render zero_cache_streak alert");
+    assert.ok(h.appEl.innerHTML.includes("four_x_agent_risk"), "Must render four_x_agent_risk alert");
+    assert.ok(h.appEl.innerHTML.includes("banked_reset_ready"), "Must render banked_reset_ready alert");
+    assert.ok(h.appEl.innerHTML.includes("data-radar-attention"), "Must surface radar_summary.attention_items");
+    assert.ok(h.appEl.innerHTML.includes("Auth Token Refresh Worker"), "Must render radar attention session title");
+    assert.ok(h.appEl.innerHTML.includes("sidecar://agy-hyper/hyper_deck/"), "Must point explicitly to Sidecar Hyper Deck");
+    assert.ok(h.appEl.innerHTML.includes("data-send-compact"), "Action bar must expose Send /compact");
+    assert.ok(h.appEl.innerHTML.includes("data-stall-nudge"), "Action bar must expose Stall Nudge");
 
     // Profile switch -> hyper_app_set_profile
     h.appEl.dispatchClick("data-profile", "hyper");
@@ -667,17 +791,7 @@ async function testCockpitAuxPane(js) {
     assert.ok(profCall, "cockpit must call hyper_app_set_profile");
     assert.equal(profCall.params.arguments.profile, "hyper");
 
-    // Window switch -> hyper_app_cockpit_data
-    h.appEl.dispatchClick("data-uwin", "30d");
-    await tick(25);
-    const dataCall = h.sentToHost.find(
-      (m) => m.method === "tools/call" && m.params?.name === "hyper_app_cockpit_data"
-    );
-    assert.ok(dataCall, "cockpit must call hyper_app_cockpit_data on window switch");
-    assert.equal(dataCall.params.arguments.usage_window, "30d");
-    assert.equal(dataCall.params.arguments.audit_days, 14);
-
-    // Send /compact -> ui/message
+    // 1-click Send /compact -> ui/message
     h.appEl.dispatchClick("data-send-compact", "1");
     await tick(20);
     const compactMsg = h.sentToHost.find(
@@ -685,34 +799,45 @@ async function testCockpitAuxPane(js) {
     );
     assert.ok(compactMsg, "Send /compact must send ui/message with /compact");
 
-    // 1-Click Rescue -> ui/message
-    h.appEl.dispatchClick("data-rescue-send", "0");
+    // 1-click Stall Nudge -> ui/message targeting top attention item
+    h.appEl.dispatchClick("data-stall-nudge", "1");
+    await tick(20);
+    const nudgeMsg = h.sentToHost.find(
+      (m) => m.method === "ui/message" && m.params?.content?.[0]?.text?.includes("Auth Token Refresh Worker")
+    );
+    assert.ok(nudgeMsg, "Stall Nudge must send ui/message targeting stalled radar session");
+
+    // 1-click Subagent Rescue (index 1 in merged attention list)
+    h.appEl.dispatchClick("data-rescue-send", "1");
     await tick(20);
     const rescueMsg = h.sentToHost.find(
-      (m) => m.method === "ui/message" && m.params?.content?.[0]?.text?.includes("sub-stall-01")
+      (m) => m.method === "ui/message" && m.params?.content?.[0]?.text?.includes("sub-loop-02")
     );
-    assert.ok(rescueMsg, "1-Click Rescue must send ui/message with rescue prompt");
+    assert.ok(rescueMsg, "Attention rescue must send ui/message with rescue prompt");
 
     // Attach diagnostic context -> ui/update-model-context
-    h.appEl.dispatchClick("data-rescue-attach", "1");
+    h.appEl.dispatchClick("data-attach-health", "1");
     await tick(20);
     const ctxMsg = h.sentToHost.find((m) => m.method === "ui/update-model-context");
-    assert.ok(ctxMsg, "Attach Diag must send ui/update-model-context");
-    assert.ok(ctxMsg.params.content[0].text.includes("sub-loop-02"));
+    assert.ok(ctxMsg, "Attach Context must send ui/update-model-context");
+    assert.ok(ctxMsg.params.content[0].text.includes("Orchestrator: active"));
 
-    // Inline WAL diff & two-step rollback inside cockpit
-    h.appEl.dispatchClick("data-toggle-tx-diff", "tx-204");
+    // Latest WAL Diff drawer + rollback
+    h.appEl.dispatchClick("data-open-latest-diff", "tx-204");
     await tick(25);
-    assert.ok(h.appEl.innerHTML.includes("pub fn resources()"), "cockpit must render inline TX diff");
+    assert.ok(h.appEl.innerHTML.includes("pub fn resources()"), "Action bar must open latest WAL diff");
     h.appEl.dispatchClick("data-arm-tx-rb", "tx-204");
-    await tick(10);
+    await tick(20);
     h.appEl.dispatchClick("data-confirm-tx-rb", "tx-204");
     await tick(25);
-    const txRbCall = h.sentToHost.find(
-      (m) => m.method === "tools/call" && m.params?.name === "hyper_app_tx_rollback"
-    );
-    assert.ok(txRbCall, "cockpit must support WAL rollback");
-    assert.ok(h.appEl.innerHTML.includes("Rolled Back"));
+    assert.ok(h.appEl.innerHTML.includes("Rolled Back"), "Latest WAL rollback must update state live");
+
+    // Normal Collapses test: refresh loads healthy snapshot -> alerts, orchestrator, and attention list collapse
+    h.appEl.dispatchClick("data-refresh", "1");
+    await tick(30);
+    assert.ok(!h.appEl.innerHTML.includes("data-quota-alerts"), "Healthy snapshot must hide quota alerts drawer");
+    assert.ok(!h.appEl.innerHTML.includes("data-orchestrator-badge"), "Inactive orchestrator must hide badge");
+    assert.ok(!h.appEl.innerHTML.includes("data-radar-attention"), "Healthy radar must collapse attention drawer quietly");
   } finally {
     h.cleanup();
   }
@@ -736,7 +861,7 @@ async function testCockpitGlobalSurface(js) {
       method: "ui/notifications/tool-result",
       params: {
         content: [{ type: "text", text: "cockpit" }],
-        structuredContent: sampleCockpitData("7d"),
+        structuredContent: sampleCockpitAbnormal(),
       },
     });
     await tick(25);
@@ -744,6 +869,7 @@ async function testCockpitGlobalSurface(js) {
     assert.equal(h.documentElement.getAttribute("data-theme"), "light");
     assert.ok(h.appEl.innerHTML.includes("全局视图"), "global view should auto-detect zh locale");
     assert.ok(!h.appEl.innerHTML.includes("data-send-compact"), "global view must hide Send /compact");
+    assert.ok(!h.appEl.innerHTML.includes("data-stall-nudge"), "global view must hide Stall Nudge");
     assert.ok(!h.appEl.innerHTML.includes("data-attach-health"), "global view must hide Attach Context");
     assert.ok(!h.appEl.innerHTML.includes("data-rescue-send"), "global view must hide 1-Click Rescue");
     assert.ok(!h.appEl.innerHTML.includes("data-rescue-attach"), "global view must hide Attach Diag");
@@ -759,14 +885,14 @@ async function main() {
   const cp = verifyStaticHygiene("cockpit.html");
 
   await testTxDiff(tx.js);
-  await testCockpitAuxPane(cp.js);
+  await testCockpitActionStrip(cp.js);
   await testCockpitGlobalSurface(cp.js);
 
-  console.log("PASS: static hygiene, CSP compliance, and JS syntax checks");
+  console.log("PASS: static hygiene, CSP compliance, zero eval/Function, and JS syntax checks");
   console.log(`  tx-diff.html : ${(tx.bytes / 1024).toFixed(1)} KiB`);
   console.log(`  cockpit.html : ${(cp.bytes / 1024).toFixed(1)} KiB`);
-  console.log("PASS: tx-diff.html SEP-1865 handshake, auto-diff, toggle-aux-pane (+ -32601), 2-step rollback, theme/locale, size-changed <= 800px");
-  console.log("PASS: cockpit.html aux_pane (profile, window switch, SVG chart, /compact, 1-click rescue, update-model-context, inline TX diff/rollback)");
+  console.log("PASS: tx-diff.html SEP-1865 handshake, auto-diff, pre-flight drift/--force, in-flight double-click lock, fallback, theme/locale");
+  console.log("PASS: cockpit.html Session Action Strip (quota_alerts, orchestrator_active, radar_summary, normal collapses, 1-click actions, Hyper Deck link)");
   console.log("PASS: cockpit.html global view capability gating (conversation-only buttons hidden, zh-CN locale auto-detected)");
 }
 

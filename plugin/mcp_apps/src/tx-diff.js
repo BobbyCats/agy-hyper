@@ -1,11 +1,12 @@
 /**
- * AGY Hyper — WAL Transaction Diff & Instant Rollback MCP App
+ * AGY Hyper — WAL Transaction Diff & Pre-Flight Guarded Rollback MCP App
  * URI: ui://agy-hyper/tx-diff.html (inline card for `hyper_tx`)
  */
 
 import { App } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import {
   BRAND_LOGO_SVG,
+  SPINNER_SVG,
   applyHostContext,
   createToastController,
   detectLocaleLang,
@@ -31,8 +32,18 @@ const I18N = {
     sourceHyper: "hyper_edit",
     sourceNative: "native",
     rollbackBtn: "Rollback TX",
-    confirmAsk: "Restore files?",
+    preflighting: "Checking files…",
+    preflightHeading: "Rollback Pre-Flight",
+    preflightAffected: "file(s) affected",
+    preflightClean: "ETag clean",
+    preflightDrifted: "drifted",
+    preflightMissing: "new / missing",
+    preflightDriftWarn: "ETag drift detected on modified file(s) — proceeding requires --force overwrite.",
+    preflightForceFlag: "--force required",
+    preflightFallbackNote: "Host pre-flight unavailable; verify file list before confirming.",
+    defaultRewindNote: "AGY Hyper WAL rewinds workspace files atomically — complements Antigravity Chat-Only Rewind.",
     confirmBtn: "Confirm Rollback",
+    confirmForceBtn: "Force Rollback (--force)",
     cancelBtn: "Cancel",
     rollingBack: "Rolling back…",
     openFileTip: "Open in side pane",
@@ -58,8 +69,18 @@ const I18N = {
     sourceHyper: "hyper_edit",
     sourceNative: "原生编辑",
     rollbackBtn: "回滚事务",
-    confirmAsk: "确认还原文件？",
+    preflighting: "正在预检文件…",
+    preflightHeading: "回滚预检确认",
+    preflightAffected: "个文件受影响",
+    preflightClean: "校验一致",
+    preflightDrifted: "已被后续修改",
+    preflightMissing: "新增/缺失",
+    preflightDriftWarn: "检测到文件在快照后发生了 ETag 漂移 — 继续回滚将启用 --force 强制覆盖。",
+    preflightForceFlag: "需 --force",
+    preflightFallbackNote: "当前后端未返回预检结果，请核对受影响文件后再确认。",
+    defaultRewindNote: "AGY Hyper WAL 原子还原工作区文件，与 Antigravity 仅回滚对话互补。",
     confirmBtn: "确认回滚",
+    confirmForceBtn: "强制回滚 (--force)",
     cancelBtn: "取消",
     rollingBack: "正在回滚…",
     openFileTip: "在侧栏打开文件",
@@ -93,14 +114,20 @@ const state = {
   rollbackBanner: null,
   diffCache: new Map(), // tx_id -> { loading, error, data }
   collapsedFiles: new Set(),
+  preflightingTxId: "",
   confirmRollbackTxId: "",
+  preflightResult: null,
   rollingBackTxId: "",
   maxHeight: MAX_INLINE_HEIGHT,
   capabilities: {},
 };
 
+// Strict synchronous in-flight locks to block rapid double-click calls
+let preflightInFlightLock = false;
+let rollbackInFlightLock = false;
+
 const app = new App(
-  { name: "AGY Hyper TX Diff", version: "0.6.0" },
+  { name: "AGY Hyper TX Diff", version: "0.6.1" },
   {},
   { autoResize: false }
 );
@@ -179,6 +206,24 @@ function txTotals(tx, diffData) {
     removed += Number(f.removed || 0);
   }
   return { added, removed, fileCount: srcFiles.length };
+}
+
+function buildFallbackPreflight(txId) {
+  const tx = state.transactions.find((x) => x.tx_id === txId);
+  const diffFiles = state.diffCache.get(txId)?.data?.files || [];
+  const srcFiles = diffFiles.length ? diffFiles : tx?.files || [];
+  return {
+    supported: false,
+    tx_id: txId,
+    files: srcFiles.map((f) => ({
+      path: f.path || pathBasename(f.abs_path),
+      exists: true,
+      drifted: false,
+    })),
+    drift_count: 0,
+    requires_force: false,
+    rewind_note: t("defaultRewindNote"),
+  };
 }
 
 function applyToolResult(result) {
@@ -294,7 +339,6 @@ async function ensureDiffLoaded(txId) {
         files: Array.isArray(sc.files) ? sc.files.map(normalizeFile) : [],
       },
     });
-    // Merge file stats back into transaction item if it had fewer details
     const tx = state.transactions.find((x) => x.tx_id === txId);
     if (tx && Array.isArray(sc.files) && sc.files.length && !tx.files.length) {
       tx.files = sc.files.map(normalizeFile);
@@ -307,18 +351,90 @@ async function ensureDiffLoaded(txId) {
   render();
 }
 
-async function performRollback(txId) {
-  if (!txId || state.rollingBackTxId) return;
+async function startRollbackPreflight(txId) {
+  if (!txId || preflightInFlightLock || rollbackInFlightLock) return;
   if (!state.capabilities?.serverTools) return;
 
-  state.rollingBackTxId = txId;
-  state.confirmRollbackTxId = "";
+  preflightInFlightLock = true;
+  state.preflightingTxId = txId;
+  state.confirmRollbackTxId = txId;
+  state.preflightResult = null;
   render();
 
   try {
     const res = await app.callServerTool({
       name: "hyper_app_tx_rollback",
-      arguments: { tx_id: txId },
+      arguments: { tx_id: txId, preflight: true },
+    });
+    const sc = extractStructured(res);
+
+    // Modern backend supporting preflight contract
+    if (sc && sc.preflight === true) {
+      const files = Array.isArray(sc.files) ? sc.files : [];
+      const driftCount = Number(
+        sc.drift_count ?? files.filter((f) => Boolean(f?.drifted)).length
+      );
+      state.preflightResult = {
+        supported: true,
+        tx_id: sc.tx_id || txId,
+        files,
+        drift_count: driftCount,
+        requires_force: Boolean(sc.requires_force || driftCount > 0),
+        rewind_note: String(sc.rewind_note || "").trim() || t("defaultRewindNote"),
+      };
+      return;
+    }
+
+    // Legacy backend ignored `preflight: true` and already executed rollback directly
+    if (sc && typeof sc.ok === "boolean" && (Array.isArray(sc.restored_files) || sc.message)) {
+      const ok = Boolean(sc.ok);
+      const message = sc.message || (ok ? t("rollbackOk") : t("rollbackFail"));
+      state.rollbackBanner = {
+        ok,
+        tx_id: sc.tx_id || txId,
+        message,
+        restored_files: Array.isArray(sc.restored_files) ? sc.restored_files : [],
+      };
+      if (ok) {
+        const tx = state.transactions.find((x) => x.tx_id === txId);
+        if (tx) tx.rolled_back = true;
+        showToast(`${t("rollbackOk")} · ${txId}`);
+      } else {
+        showToast(`${t("rollbackFail")}: ${message}`);
+      }
+      state.confirmRollbackTxId = "";
+      state.preflightResult = null;
+      return;
+    }
+
+    // Unsupported or error response -> fall back safely to local pre-flight confirmation
+    state.preflightResult = buildFallbackPreflight(txId);
+  } catch {
+    state.preflightResult = buildFallbackPreflight(txId);
+  } finally {
+    preflightInFlightLock = false;
+    state.preflightingTxId = "";
+    render();
+  }
+}
+
+async function performRollback(txId) {
+  // Strict synchronous in-flight double-click lock
+  if (!txId || rollbackInFlightLock || preflightInFlightLock || state.rollingBackTxId) return;
+  if (!state.capabilities?.serverTools) return;
+
+  const needsForce = Boolean(
+    state.preflightResult?.tx_id === txId && state.preflightResult?.requires_force
+  );
+  rollbackInFlightLock = true;
+  state.rollingBackTxId = txId;
+  render();
+
+  try {
+    const args = needsForce ? { tx_id: txId, force: true } : { tx_id: txId };
+    const res = await app.callServerTool({
+      name: "hyper_app_tx_rollback",
+      arguments: args,
     });
     const sc = extractStructured(res);
     if (res?.isError && !sc) {
@@ -352,7 +468,10 @@ async function performRollback(txId) {
     };
     showToast(`${t("toastRbErr")}: ${msg}`);
   } finally {
+    rollbackInFlightLock = false;
     state.rollingBackTxId = "";
+    state.confirmRollbackTxId = "";
+    state.preflightResult = null;
     render();
   }
 }
@@ -375,6 +494,78 @@ function renderSourceBadge(source) {
   return `<span class="status-pill ${cls}">${escapeHtml(label)}</span>`;
 }
 
+function renderPreflightDrawer(txId) {
+  const isPreflighting = state.preflightingTxId === txId;
+  const isRolling = state.rollingBackTxId === txId;
+  const pf = state.preflightResult && state.preflightResult.tx_id === txId ? state.preflightResult : null;
+
+  if (isPreflighting) {
+    return `
+      <div class="preflight-drawer clean" role="status" aria-live="polite">
+        <div class="preflight-head">
+          <div class="preflight-title-row">
+            ${SPINNER_SVG}
+            <span>${escapeHtml(t("preflighting"))}</span>
+          </div>
+          <div class="preflight-actions">
+            <button type="button" class="btn-ghost btn-xs" disabled>${escapeHtml(t("cancelBtn"))}</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  if (!pf) return "";
+
+  const files = Array.isArray(pf.files) ? pf.files : [];
+  const driftCount = Number(pf.drift_count || 0);
+  const requiresForce = Boolean(pf.requires_force || driftCount > 0);
+  const drawerCls = requiresForce ? "drifted" : pf.supported ? "clean" : "";
+
+  const filesHtml = files.length
+    ? `<div class="preflight-files">
+        ${files
+          .slice(0, 8)
+          .map((f) => {
+            const drifted = Boolean(f?.drifted);
+            const missing = f?.exists === false;
+            const statusPill = drifted
+              ? `<span class="status-pill err">${escapeHtml(t("preflightDrifted"))}</span>`
+              : missing
+                ? `<span class="status-pill warn">${escapeHtml(t("preflightMissing"))}</span>`
+                : `<span class="status-pill ok">${escapeHtml(t("preflightClean"))}</span>`;
+            return `<span class="preflight-file-tag ${drifted ? "drifted" : ""}"><span>${escapeHtml(pathBasename(f?.path || "") || f?.path || "file")}</span>${statusPill}</span>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+
+  const confirmBtnHtml = isRolling
+    ? `<button type="button" class="btn-danger solid btn-xs" disabled aria-busy="true">${SPINNER_SVG}<span>${escapeHtml(t("rollingBack"))}</span></button>`
+    : `<button type="button" class="btn-danger solid btn-xs" data-confirm-rb="${escapeHtml(txId)}">${escapeHtml(requiresForce ? t("confirmForceBtn") : t("confirmBtn"))}</button>`;
+
+  return `
+    <div class="preflight-drawer ${drawerCls}" role="region" aria-label="${escapeHtml(t("preflightHeading"))}">
+      <div class="preflight-head">
+        <div class="preflight-title-row">
+          <span>${escapeHtml(t("preflightHeading"))}</span>
+          <span class="mono-tag">${files.length} ${escapeHtml(t("preflightAffected"))}</span>
+          ${
+            requiresForce
+              ? `<span class="status-pill err">${escapeHtml(t("preflightForceFlag"))} · ${driftCount}</span>`
+              : `<span class="status-pill ok">${escapeHtml(t("preflightClean"))}</span>`
+          }
+        </div>
+        <div class="preflight-actions">
+          <button type="button" class="btn-ghost btn-xs" data-cancel-rb="1" ${isRolling ? "disabled" : ""}>${escapeHtml(t("cancelBtn"))}</button>
+          ${confirmBtnHtml}
+        </div>
+      </div>
+      ${requiresForce ? `<div class="preflight-drift-warn">${escapeHtml(t("preflightDriftWarn"))}</div>` : ""}
+      ${filesHtml}
+      <div class="preflight-note">${escapeHtml(pf.supported ? pf.rewind_note : `${pf.rewind_note} (${t("preflightFallbackNote")})`)}</div>
+    </div>`;
+}
+
 function render() {
   const wsName = pathBasename(state.workspace);
   const selectedTx =
@@ -395,7 +586,7 @@ function render() {
       <div class="tx-brand">
         ${BRAND_LOGO_SVG}
         <span class="tx-brand-title">${escapeHtml(t("title"))}</span>
-        ${wsName ? `<span class="mono-tag" title="${escapeHtml(state.workspace)}">${escapeHtml(wsName)}</span>` : ""}
+        ${wsName ? `<span class="mono-tag" data-tip="${escapeHtml(state.workspace)}" data-tip-pos="bottom" data-tip-align="left" aria-label="${escapeHtml(state.workspace)}">${escapeHtml(wsName)}</span>` : ""}
         ${state.transactions.length ? `<span class="mono-tag">${state.transactions.length} ${escapeHtml(t("txUnit"))}</span>` : ""}
       </div>
       <div class="tx-topbar-right">
@@ -417,7 +608,7 @@ function render() {
           ${rb.message ? `<span>${escapeHtml(rb.message)}</span>` : ""}
           ${filesTxt ? `<span class="rollback-banner-files">${escapeHtml(filesTxt)}</span>` : ""}
         </div>
-        <button type="button" class="btn-ghost btn-xs" data-dismiss-banner="1">×</button>
+        <button type="button" class="btn-ghost btn-xs" data-dismiss-banner="1" aria-label="Dismiss">×</button>
       </div>`;
   }
 
@@ -452,7 +643,7 @@ function render() {
                     <span class="tx-id-text">${escapeHtml(tx.tx_id)}</span>
                     ${tx.rolled_back ? `<span class="status-pill muted">${escapeHtml(t("rolledBack"))}</span>` : renderSourceBadge(tx.source)}
                   </div>
-                  <div class="tx-pill-mid" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</div>
+                  <div class="tx-pill-mid" data-tip="${escapeHtml(subLine)}" data-tip-pos="bottom" data-tip-align="left">${escapeHtml(subLine)}</div>
                   <div class="tx-pill-bot">
                     <span>${escapeHtml(fmtRelTime(tx.created_at, state.lang))} · ${totals.fileCount}${escapeHtml(t("filesUnit"))}</span>
                     <span><span class="delta-add">+${totals.added}</span> <span class="delta-del">-${totals.removed}</span></span>
@@ -469,6 +660,7 @@ function render() {
       const diffData = diffState?.data || null;
       const filesList = diffData?.files?.length ? diffData.files : selectedTx.files || [];
       const totals = txTotals(selectedTx, diffData);
+      const isPreflighting = state.preflightingTxId === selectedTx.tx_id;
       const isConfirming = state.confirmRollbackTxId === selectedTx.tx_id;
       const isRolling = state.rollingBackTxId === selectedTx.tx_id;
 
@@ -477,18 +669,19 @@ function render() {
         actionControl = `<span class="status-pill muted">${escapeHtml(t("rolledBack"))}</span>`;
       } else if (state.capabilities?.serverTools) {
         if (isRolling) {
-          actionControl = `<button type="button" class="btn-danger" disabled>${escapeHtml(t("rollingBack"))}</button>`;
+          actionControl = `<button type="button" class="btn-danger" disabled aria-busy="true">${SPINNER_SVG}<span>${escapeHtml(t("rollingBack"))}</span></button>`;
+        } else if (isPreflighting) {
+          actionControl = `<button type="button" class="btn-danger" disabled aria-busy="true">${SPINNER_SVG}<span>${escapeHtml(t("preflighting"))}</span></button>`;
         } else if (isConfirming) {
-          actionControl = `
-            <div class="confirm-group">
-              <span class="confirm-label">${escapeHtml(t("confirmAsk"))}</span>
-              <button type="button" class="btn-ghost btn-xs" data-cancel-rb="1">${escapeHtml(t("cancelBtn"))}</button>
-              <button type="button" class="btn-danger solid btn-xs" data-confirm-rb="${escapeHtml(selectedTx.tx_id)}">${escapeHtml(t("confirmBtn"))}</button>
-            </div>`;
+          actionControl = `<button type="button" class="btn-ghost btn-xs" data-cancel-rb="1">${escapeHtml(t("cancelBtn"))}</button>`;
         } else {
           actionControl = `<button type="button" class="btn-danger" data-arm-rb="${escapeHtml(selectedTx.tx_id)}">${escapeHtml(t("rollbackBtn"))}</button>`;
         }
       }
+
+      const preflightHtml = isConfirming && !selectedTx.rolled_back
+        ? renderPreflightDrawer(selectedTx.tx_id)
+        : "";
 
       const fileChipsHtml = filesList.length
         ? `<div class="tx-files-bar">
@@ -496,8 +689,9 @@ function render() {
               .map((f) => {
                 const abs = f.abs_path || "";
                 const tag = abs ? "button" : "span";
+                const tipText = `${t("openFileTip")}: ${abs}`;
                 const attrs = abs
-                  ? `type="button" data-open-file="${escapeHtml(abs)}" title="${escapeHtml(t("openFileTip") + ": " + abs)}"`
+                  ? `type="button" data-open-file="${escapeHtml(abs)}" data-tip="${escapeHtml(tipText)}" data-tip-align="left" aria-label="${escapeHtml(tipText)}"`
                   : `style="cursor:default"`;
                 return `<${tag} class="file-chip" ${attrs}>
                   <span class="file-chip-name">${escapeHtml(f.path || pathBasename(abs))}</span>
@@ -538,6 +732,7 @@ function render() {
             </div>
             <div class="tx-detail-actions">${actionControl}</div>
           </div>
+          ${preflightHtml}
           ${fileChipsHtml}
           <div class="tx-diff-body">${diffBodyHtml}</div>
         </section>`;
@@ -569,9 +764,10 @@ rootEl.addEventListener("click", (ev) => {
   const selBtn = ev.target.closest("[data-select-tx]");
   if (selBtn) {
     const nextId = selBtn.getAttribute("data-select-tx") || "";
-    if (nextId && nextId !== state.selectedTxId) {
+    if (nextId && nextId !== state.selectedTxId && !rollbackInFlightLock && !preflightInFlightLock) {
       state.selectedTxId = nextId;
       state.confirmRollbackTxId = "";
+      state.preflightResult = null;
       state.collapsedFiles.clear();
       render();
       ensureDiffLoaded(nextId);
@@ -581,14 +777,17 @@ rootEl.addEventListener("click", (ev) => {
 
   const armBtn = ev.target.closest("[data-arm-rb]");
   if (armBtn) {
-    state.confirmRollbackTxId = armBtn.getAttribute("data-arm-rb") || "";
-    render();
+    const txId = armBtn.getAttribute("data-arm-rb") || "";
+    startRollbackPreflight(txId);
     return;
   }
 
   if (ev.target.closest("[data-cancel-rb]")) {
-    state.confirmRollbackTxId = "";
-    render();
+    if (!rollbackInFlightLock && !preflightInFlightLock) {
+      state.confirmRollbackTxId = "";
+      state.preflightResult = null;
+      render();
+    }
     return;
   }
 

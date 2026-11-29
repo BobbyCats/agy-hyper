@@ -24,7 +24,7 @@
         <div class="brand-copy">
           <div class="brand-title-row">
             <span class="brand-name" data-i18n="app.title">AGY Hyper</span>
-            <span id="version-pill" class="mono-tag">v0.6.0</span>
+            <span id="version-pill" class="mono-tag">v0.6.1</span>
             <button id="update-pill" type="button" class="update-pill hidden" aria-expanded="false"></button>
           </div>
           <div class="brand-sub">
@@ -45,7 +45,7 @@
           <button id="btn-mode-sessions" type="button" class="mode-btn" role="tab" aria-selected="false" data-i18n="mode.sessions">Sessions</button>
           <button id="btn-mode-pro" type="button" class="mode-btn" role="tab" aria-selected="false" data-i18n="mode.pro">Pro</button>
         </div>
-        <button id="btn-theme" type="button" class="icon-btn hidden" title="Toggle theme" aria-label="Toggle theme">
+        <button id="btn-theme" type="button" class="icon-btn hidden" data-tip="Toggle theme" aria-label="Toggle theme">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
@@ -59,11 +59,19 @@
       <svg class="inline-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
       </svg>
-      <select id="session-select" class="session-select" aria-label="Active session">
-        <option value="" data-i18n="app.session_latest">Active session</option>
-      </select>
+      <div id="session-select" class="hselect session-select" data-value="">
+        <button type="button" class="hselect-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Active session">
+          <span class="hselect-label" data-i18n="app.session_latest">Active session</span>
+          <svg class="hselect-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="hselect-menu hidden" role="listbox" tabindex="-1" aria-label="Active session"></div>
+      </div>
+      <span id="orchestrator-badge" class="status-pill indigo hidden" data-i18n="alerts.orchestrator_badge">Orchestrator</span>
       <span id="health-chip" class="status-pill ok" data-i18n="pulse.healthy">Healthy</span>
     </div>
+
+    <!-- Real-Time Quota & Bleed Alert Strip (Normal Collapses / Abnormal Auto-Surfaces) -->
+    <section id="quota-alerts-strip" class="quota-alerts-strip hidden" aria-label="Quota Alerts"></section>
 
     <!-- Cross-Project Live Radar & Recent Switcher (never hidden by collapsed sidebar folders) -->
     <section id="live-radar-strip" class="radar-panel hidden" aria-label="Live Session Radar">
@@ -74,8 +82,8 @@
           <div id="radar-summary-pills" class="radar-pills"></div>
         </div>
         <div class="radar-head-right">
-          <button id="btn-radar-namer" type="button" class="radar-icon-toggle" title="Sync window titles" aria-label="Sync window titles"></button>
-          <button id="btn-radar-sound" type="button" class="radar-icon-toggle" title="Toggle completion sound" aria-label="Toggle completion sound"></button>
+          <button id="btn-radar-namer" type="button" class="radar-icon-toggle" data-tip="Sync window titles" aria-label="Sync window titles"></button>
+          <button id="btn-radar-sound" type="button" class="radar-icon-toggle" data-tip="Toggle completion sound" aria-label="Toggle completion sound"></button>
           <button id="btn-radar-recent" type="button" class="btn-ghost btn-xs" aria-expanded="false" data-i18n="radar.recent_btn">Recent</button>
         </div>
       </div>
@@ -152,27 +160,27 @@
           <div id="chart-hero" class="chart-hero"></div>
         </div>
 
+        <!-- Chart-First Context Category Micro-Bar -->
+        <div id="simple-xray-strip" class="simple-xray-strip hidden"></div>
+
         <!-- Telemetry Breakdown Table -->
         <div id="hero-breakdown" class="breakdown-list"></div>
 
         <!-- Session / Tree Cumulative Token & Value Ribbon -->
         <div id="session-usage-ribbon" class="usage-ribbon hidden">
-          <button id="btn-open-usage" type="button" class="usage-ribbon-main" title="Open Usage Ledger">
+          <button id="btn-open-usage" type="button" class="usage-ribbon-main" data-tip="Open Usage Ledger" aria-label="Open Usage Ledger">
             <span id="s-usage-label" class="usage-ribbon-lbl">Session</span>
             <span id="s-usage-tokens" class="usage-ribbon-tok">—</span>
             <span id="s-usage-cost" class="usage-ribbon-cost">—</span>
             <span id="s-usage-saved" class="usage-ribbon-saved hidden"></span>
           </button>
-          <select id="simple-currency-select" class="ccy-select" aria-label="Currency">
-            <option value="USD">USD</option>
-            <option value="CNY">CNY</option>
-            <option value="JPY">JPY</option>
-            <option value="EUR">EUR</option>
-            <option value="GBP">GBP</option>
-            <option value="HKD">HKD</option>
-            <option value="SGD">SGD</option>
-            <option value="KRW">KRW</option>
-          </select>
+          <div id="simple-currency-select" class="hselect ccy-select" data-value="USD">
+            <button type="button" class="hselect-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Currency">
+              <span class="hselect-label">USD</span>
+              <svg class="hselect-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="hselect-menu hidden" role="listbox" tabindex="-1" aria-label="Currency"></div>
+          </div>
         </div>
       </section>
 
@@ -189,7 +197,7 @@
 
         <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="warmth-meter">
           <div id="warmth-fill" class="meter-fill ok" style="width: 0%"></div>
-          <span class="meter-tick" style="left: 50%" title="50%"></span>
+          <span class="meter-tick" style="left: 50%" data-tip="50%"></span>
         </div>
 
         <div id="cliff-alert" class="inline-alert hidden"></div>
@@ -370,16 +378,13 @@
             <button type="button" class="win-btn" data-uwin="90d">90D</button>
           </div>
           <div class="usage-fx-controls">
-            <select id="usage-currency-select" class="ccy-select" aria-label="Currency">
-              <option value="USD">USD</option>
-              <option value="CNY">CNY</option>
-              <option value="JPY">JPY</option>
-              <option value="EUR">EUR</option>
-              <option value="GBP">GBP</option>
-              <option value="HKD">HKD</option>
-              <option value="SGD">SGD</option>
-              <option value="KRW">KRW</option>
-            </select>
+            <div id="usage-currency-select" class="hselect ccy-select" data-value="USD">
+              <button type="button" class="hselect-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Currency">
+                <span class="hselect-label">USD</span>
+                <svg class="hselect-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="hselect-menu hidden" role="listbox" tabindex="-1" aria-label="Currency"></div>
+            </div>
             <button id="btn-sync-fx" type="button" class="btn-ghost btn-xs" data-i18n="usage.sync_fx">Sync FX</button>
           </div>
         </div>

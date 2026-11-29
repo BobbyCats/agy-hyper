@@ -1,6 +1,19 @@
 (() => {
   const root = (window.HyperDeck = window.HyperDeck || {});
-  const { $, copyTextReliable, escapeHtml, fmtCurrency, fmtRelTime, fmtSec, fmtTokens, showToast, t } = root.api;
+  const {
+    $,
+    copyTextReliable,
+    escapeHtml,
+    fmtCurrency,
+    fmtRelTime,
+    fmtSec,
+    fmtTokens,
+    setCustomSelectOptions,
+    setCustomSelectValue,
+    setTip,
+    showToast,
+    t,
+  } = root.api;
   const { renderFullContextChart, renderHeroChart, renderUsageChart, renderWaterfallChart } = root.charts;
 
   function fmtIdleShort(secs) {
@@ -55,13 +68,16 @@
       const matchingEst = (snap.model_ttl_estimates || []).find(
         (e) => e.source === 'empirical' && e.effective_ttl_secs === warmWin
       );
-      srcEl.title = isEmp
-        ? t('pulse.ttl_tooltip_empirical', {
-            secs: warmWin,
-            samples: matchingEst?.total_samples || '20+',
-            model: matchingEst?.model_family || p?.model || 'model',
-          })
-        : t('pulse.ttl_tooltip_default', { secs: warmWin });
+      setTip(
+        srcEl,
+        isEmp
+          ? t('pulse.ttl_tooltip_empirical', {
+              secs: warmWin,
+              samples: matchingEst?.total_samples || '20+',
+              model: matchingEst?.model_family || p?.model || 'model',
+            })
+          : t('pulse.ttl_tooltip_default', { secs: warmWin })
+      );
       srcEl.classList.remove('hidden');
     }
 
@@ -101,7 +117,7 @@
         ? t('context_pro.xray_first_edit', { ctx: `${(bench.first_edit_context_tokens / 1000).toFixed(0)}k` })
         : '';
       pills.push(
-        `<span class="${dCls}"${tip ? ` title="${escapeHtml(tip)}"` : ''}>${escapeHtml(
+        `<span class="${dCls}"${tip ? ` data-tip="${escapeHtml(tip)}"` : ''}>${escapeHtml(
           t('context_pro.xray_pre_edit_delta', { delta: fmtTokens(bench.pre_edit_delta_tokens) })
         )}</span>`
       );
@@ -125,7 +141,7 @@
         const col = colorMap[c.key] || '#94a3b8';
         const lbl = t(`context_pro.cat_${c.key}`, { defaultValue: c.key });
         const tip = `${lbl}: ${c.share_pct}% (${fmtBytesShort(c.bytes)})`;
-        return `<span class="xray-seg" style="width:${Math.max(1.5, c.share_pct)}%;background:${col}" title="${escapeHtml(tip)}"></span>`;
+        return `<span class="xray-seg" style="width:${Math.max(1.5, c.share_pct)}%;background:${col}" data-tip="${escapeHtml(tip)}"></span>`;
       })
       .join('');
 
@@ -185,7 +201,7 @@
         <div class="split-trans-row">
           <span class="split-trans-main">
             <span class="split-trans-kind subagent">${escapeHtml(t('usage.split_kind_subagent'))}</span>
-            <span class="split-trans-route" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+            <span class="split-trans-route" data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>
           </span>
           <span class="split-trans-meta">${escapeHtml(val)}</span>
         </div>`);
@@ -205,7 +221,7 @@
         <div class="split-trans-row">
           <span class="split-trans-main">
             <span class="split-trans-kind switch">${escapeHtml(t('usage.split_kind_switch'))}</span>
-            <span class="split-trans-route" title="${escapeHtml(route)}">${escapeHtml(route)}</span>
+            <span class="split-trans-route" data-tip="${escapeHtml(route)}">${escapeHtml(route)}</span>
           </span>
           <span class="split-trans-meta">${pre}%→${post}% <strong class="${dCls}">(-${swDrop}pp)</strong> · ${escapeHtml(uncached)}</span>
         </div>`);
@@ -313,7 +329,7 @@
           <div class="tx-card">
             <div class="tx-item">
               <div class="tx-main">
-                <span class="tx-files" title="${escapeHtml(rawPaths.join('\n'))}">${escapeHtml(files || tx.tx_id)}${deltaHtml}</span>
+                <span class="tx-files" data-tip="${escapeHtml(rawPaths.join('\n'))}">${escapeHtml(files || tx.tx_id)}${deltaHtml}</span>
                 <span class="tx-meta">${escapeHtml(meta)}</span>
               </div>
               <div class="tx-actions">${diffBtn}${undoBtn}</div>
@@ -334,12 +350,11 @@
   }
 
   function renderSessionSelect(sessions, tree, selectedConvId, activeConvId) {
-    const sel = $('session-select');
     const currentVal = selectedConvId || activeConvId || '';
     const treeSubs = tree?.subagents || [];
     const rootId = tree?.root_conversation_id || '';
     const seen = new Set();
-    const opts = [`<option value="">${escapeHtml(t('app.session_latest'))}</option>`];
+    const items = [{ value: '', label: t('app.session_latest') }];
 
     const pushSubOption = (sub) => {
       if (seen.has(sub.conversation_id)) return;
@@ -348,10 +363,10 @@
       const rawTitle = (sub.title || sub.conversation_id.slice(0, 8)).trim();
       const shortName = rawTitle.length > 26 ? `${rawTitle.slice(0, 25).trimEnd()}…` : rawTitle;
       const ctx = sub.total_tokens > 0 ? `${(sub.total_tokens / 1000).toFixed(0)}k` : '—';
-      const selected = sub.conversation_id === currentVal ? ' selected' : '';
-      opts.push(
-        `<option value="${escapeHtml(sub.conversation_id)}"${selected}>${escapeHtml(`↳ [${role}] ${shortName} · ${ctx}`)}</option>`
-      );
+      items.push({
+        value: sub.conversation_id,
+        label: `↳ [${role}] ${shortName} · ${ctx}`,
+      });
     };
 
     for (const s of sessions || []) {
@@ -363,8 +378,7 @@
       const subTag = s.subagent_count > 0 ? ` · ${t('subagents.sub_badge', { count: s.subagent_count })}` : '';
       const age = s.mtime_ms ? fmtRelTime(s.mtime_ms) : '';
       const label = age ? `${shortName}${subTag} · ${age}` : `${shortName}${subTag}`;
-      const selected = s.conversation_id === currentVal ? ' selected' : '';
-      opts.push(`<option value="${escapeHtml(s.conversation_id)}"${selected}>${escapeHtml(label)}</option>`);
+      items.push({ value: s.conversation_id, label });
 
       if (s.conversation_id === rootId && treeSubs.length) {
         for (const sub of treeSubs) pushSubOption(sub);
@@ -375,11 +389,7 @@
       for (const sub of treeSubs) pushSubOption(sub);
     }
 
-    const nextHtml = opts.join('');
-    if (sel.dataset.rendered !== nextHtml) {
-      sel.innerHTML = nextHtml;
-      sel.dataset.rendered = nextHtml;
-    }
+    setCustomSelectOptions('session-select', items, currentVal);
   }
 
   function renderSubagentStrip(tree, activeConvId, onSelectSession, collisions = []) {
@@ -410,10 +420,13 @@
         colPill.textContent = isRace
           ? t('subagents.collision_race_badge', { count: (topCol.rel_paths || []).length || 1 })
           : t('subagents.collision_shared_badge', { count: topCol.writer_count || 2 });
-        colPill.title = t('subagents.collision_tip', {
-          writers: topCol.writer_count || 2,
-          files: (topCol.rel_paths || []).join(', ') || 'workspace',
-        });
+        setTip(
+          colPill,
+          t('subagents.collision_tip', {
+            writers: topCol.writer_count || 2,
+            files: (topCol.rel_paths || []).join(', ') || 'workspace',
+          })
+        );
         colPill.classList.remove('hidden');
       } else {
         colPill.classList.add('hidden');
@@ -465,12 +478,15 @@
       if (tsc && (tsc.subagent_handoffs > 0 || tsc.model_switch_count > 0) && dropPct >= 10) {
         splitPill.className = `status-pill ${dropPct >= 35 ? 'err' : 'warn'}`;
         splitPill.textContent = t('subagents.split_drop_badge', { pct: dropPct });
-        splitPill.title = t('subagents.split_drop_tip', {
-          orch: Math.round((tsc.orchestrator_cache_hit_ratio || 0) * 100),
-          exec: Math.round((tsc.executor_cache_hit_ratio || 0) * 100),
-          cold: Math.round((tsc.executor_cold_start_hit_ratio || 0) * 100),
-          penalty: fmtTokens(tsc.uncached_penalty_tokens || 0),
-        });
+        setTip(
+          splitPill,
+          t('subagents.split_drop_tip', {
+            orch: Math.round((tsc.orchestrator_cache_hit_ratio || 0) * 100),
+            exec: Math.round((tsc.executor_cache_hit_ratio || 0) * 100),
+            cold: Math.round((tsc.executor_cold_start_hit_ratio || 0) * 100),
+            penalty: fmtTokens(tsc.uncached_penalty_tokens || 0),
+          })
+        );
         splitPill.classList.remove('hidden');
       } else {
         splitPill.classList.add('hidden');
@@ -540,13 +556,13 @@
               <span>${escapeHtml(ctxFull)}</span>
               <span>${escapeHtml(cachePct)}${escapeHtml(hyperTxt)}</span>
               <span class="status-pill ${loopCls}">${escapeHtml(t('subagents.error_loop_pill', { count: errStreak }))}</span>
-              <button type="button" class="subagent-rescue-btn ${loopCls}" data-rescue-id="${escapeHtml(sub.conversation_id)}" title="${escapeHtml(t('subagents.rescue_btn_tip'))}">${escapeHtml(t('subagents.rescue_btn'))}</button>`;
+              <button type="button" class="subagent-rescue-btn ${loopCls}" data-rescue-id="${escapeHtml(sub.conversation_id)}" data-tip="${escapeHtml(t('subagents.rescue_btn_tip'))}" aria-label="${escapeHtml(t('subagents.rescue_btn_tip'))}">${escapeHtml(t('subagents.rescue_btn'))}</button>`;
         } else if (sub.stalled) {
           statsHtml = `
               <span>${escapeHtml(ctxFull)}</span>
               <span>${escapeHtml(cachePct)}${escapeHtml(hyperTxt)}</span>
               <span class="status-pill warn">${escapeHtml(t('subagents.stalled_pill', { idle: fmtIdleShort(sub.idle_secs) }))}</span>
-              <button type="button" class="subagent-rescue-btn warn" data-rescue-id="${escapeHtml(sub.conversation_id)}" title="${escapeHtml(t('subagents.rescue_btn_tip'))}">${escapeHtml(t('subagents.rescue_btn'))}</button>`;
+              <button type="button" class="subagent-rescue-btn warn" data-rescue-id="${escapeHtml(sub.conversation_id)}" data-tip="${escapeHtml(t('subagents.rescue_btn_tip'))}" aria-label="${escapeHtml(t('subagents.rescue_btn_tip'))}">${escapeHtml(t('subagents.rescue_btn'))}</button>`;
         } else if (sub.active) {
           const hCls = sub.health === 'red' ? 'err' : sub.health === 'yellow' ? 'warn' : 'ok';
           const hLbl = sub.health === 'red' ? 'RED' : sub.health === 'yellow' ? 'WARN' : 'OK';
@@ -567,7 +583,7 @@
         const dotCls = sub.error_loop ? ' err-loop' : sub.stalled ? ' stalled' : sub.active ? ' live' : '';
         const rowStateCls = sub.error_loop ? ' err-loop' : sub.stalled ? ' stalled' : '';
         return `
-          <div role="button" tabindex="0" class="subagent-row${sub.active ? '' : ' done'}${rowStateCls}${isSel ? ' selected' : ''}" data-subconv="${escapeHtml(sub.conversation_id)}" title="${escapeHtml(rowTip)}">
+          <div role="button" tabindex="0" class="subagent-row${sub.active ? '' : ' done'}${rowStateCls}${isSel ? ' selected' : ''}" data-subconv="${escapeHtml(sub.conversation_id)}" data-tip="${escapeHtml(rowTip)}">
             <span class="subagent-row-main">
               <i class="subagent-dot${dotCls}"></i>
               <span class="subagent-role">${escapeHtml(role)}</span>
@@ -628,9 +644,8 @@
     const ribbon = $('session-usage-ribbon');
     if (!ribbon) return;
     const u = snap.session_usage;
-    const ccySel = $('simple-currency-select');
     const ccy = u?.currency || snap.config?.display_currency || 'USD';
-    if (ccySel && ccySel.value !== ccy) ccySel.value = ccy;
+    setCustomSelectValue('simple-currency-select', ccy);
 
     if (!u || (u.tree_tokens <= 0 && u.session_tokens <= 0)) {
       ribbon.classList.add('hidden');
@@ -649,13 +664,16 @@
       : t('usage.ribbon_session');
     const openUsageBtn = $('btn-open-usage');
     if (openUsageBtn) {
-      openUsageBtn.title = hasTree && attrRatio > 0
-        ? t('usage.ribbon_tree_tip', {
-            root: fmtCurrency(u.session_cost || 0, ccy),
-            fleet: fmtCurrency(Math.max(0, (u.tree_cost || 0) - (u.session_cost || 0)), ccy),
-            count: u.subagent_count,
-          })
-        : '';
+      setTip(
+        openUsageBtn,
+        hasTree && attrRatio > 0
+          ? t('usage.ribbon_tree_tip', {
+              root: fmtCurrency(u.session_cost || 0, ccy),
+              fleet: fmtCurrency(Math.max(0, (u.tree_cost || 0) - (u.session_cost || 0)), ccy),
+              count: u.subagent_count,
+            })
+          : t('tabs.usage')
+      );
     }
     $('s-usage-tokens').textContent = `${fmtTokens(tokens)} tok`;
     $('s-usage-cost').textContent = attrRatio > 0
@@ -674,8 +692,7 @@
   function renderUsageReport(report, state) {
     if (!report || report.error) return;
     const ccy = report.currency || 'USD';
-    const ccySel = $('usage-currency-select');
-    if (ccySel && ccySel.value !== ccy) ccySel.value = ccy;
+    setCustomSelectValue('usage-currency-select', ccy);
 
     document.querySelectorAll('.win-btn[data-uwin]').forEach((b) => {
       b.classList.toggle('active', b.dataset.uwin === (report.window || state.usageWindow));
@@ -689,10 +706,13 @@
     $('u-saved').textContent = hasPriced ? fmtCurrency(report.cache_saved, ccy) : '—';
     $('u-tokens').textContent = fmtTokens(report.total_tokens || 0);
     $('u-cache').textContent = `${Math.round((report.cache_hit_ratio || 0) * 100)}%`;
-    $('u-cache').title = t('usage.sessions_hint', {
-      sessions: report.active_sessions || 0,
-      turns: report.total_turns || 0,
-    });
+    setTip(
+      $('u-cache'),
+      t('usage.sessions_hint', {
+        sessions: report.active_sessions || 0,
+        turns: report.total_turns || 0,
+      })
+    );
 
     const attrPct = Math.round((report.attributed_ratio ?? 1) * 100);
     const attrBanner = $('u-attr-banner');
@@ -734,7 +754,7 @@
           return `
             <div class="prop-row${m.attributed ? '' : ' muted-row'}">
               <div class="prop-fill" style="width:${w}%"></div>
-              <span class="prop-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+              <span class="prop-label" data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>
               <span class="prop-count">${escapeHtml(fmtTokens(m.total_tokens))} <span style="opacity:.65">(${hitStr})</span> · ${escapeHtml(costStr)}</span>
             </div>`;
         })
@@ -765,7 +785,7 @@
         const lblKey = v === 'BLEEDING' ? 'usage.verdict_bleeding' : v === 'WATCH' ? 'usage.verdict_watch' : 'usage.verdict_healthy';
         verdictEl.className = `status-pill ${cls}`;
         verdictEl.textContent = t(lblKey);
-        verdictEl.title = audit.verdict_reason || '';
+        setTip(verdictEl, audit.verdict_reason || '');
         verdictEl.classList.remove('hidden');
       } else {
         verdictEl.classList.add('hidden');
@@ -787,7 +807,7 @@
           })
         : '';
       pills.push(
-        `<span class="${dCls}"${tip ? ` title="${escapeHtml(tip)}"` : ''}>${escapeHtml(
+        `<span class="${dCls}"${tip ? ` data-tip="${escapeHtml(tip)}"` : ''}>${escapeHtml(
           t('usage.audit_pre_edit_delta', { delta: fmtTokens(audit.pre_edit_delta_p50_tokens) })
         )}</span>`
       );
@@ -804,7 +824,7 @@
         time: fmtSec(audit.total_retry_backoff_ms || 0),
       });
       pills.push(
-        `<span class="${rCls}" title="${escapeHtml(rTip)}">${escapeHtml(
+        `<span class="${rCls}" data-tip="${escapeHtml(rTip)}">${escapeHtml(
           t('usage.audit_transport_resets', {
             count: audit.transport_error_count,
             time: fmtSec(audit.total_retry_backoff_ms || 0),
@@ -842,7 +862,7 @@
       .map((m) => {
         const cls = m.effective_ttl_secs <= 120 ? 'high' : m.effective_ttl_secs <= 180 ? 'warn' : 'ok';
         const tag = m.source === 'empirical' ? 'emp' : 'def';
-        return `<span class="audit-ttl-chip ${cls}" title="n=${m.total_samples}">${escapeHtml(m.model_family)} · ${m.effective_ttl_secs}s (${tag})</span>`;
+        return `<span class="audit-ttl-chip ${cls}" data-tip="n=${m.total_samples}">${escapeHtml(m.model_family)} · ${m.effective_ttl_secs}s (${tag})</span>`;
       })
       .join('');
 
@@ -885,7 +905,7 @@
           </div>
           <div class="split-kpi-cell">
             <span>${escapeHtml(t('usage.split_kpi_penalty'))}</span>
-            <strong title="${escapeHtml(penTok + penCost)}">${escapeHtml(penTok + penCost)}</strong>
+            <strong data-tip="${escapeHtml(penTok + penCost)}">${escapeHtml(penTok + penCost)}</strong>
           </div>
           <div class="split-kpi-cell">
             <span>${escapeHtml(thirdLabel)}</span>
@@ -909,7 +929,7 @@
               <div class="split-trans-row">
                 <span class="split-trans-main">
                   <span class="split-trans-kind ${kindCls}">${escapeHtml(kindLbl)}</span>
-                  <span class="split-trans-route" title="${escapeHtml(route)}">${escapeHtml(route)}</span>
+                  <span class="split-trans-route" data-tip="${escapeHtml(route)}">${escapeHtml(route)}</span>
                 </span>
                 <span class="split-trans-meta">${pre}%→${post}% <strong class="${trDropCls}">(-${trDrop}pp)</strong> · ${escapeHtml(uncached)}</span>
               </div>`;
@@ -958,7 +978,7 @@
     }
 
     pill.textContent = t('update.pill_badge', { version: latest });
-    pill.title = t('update.pill_tip', { version: latest });
+    setTip(pill, t('update.pill_tip', { version: latest }));
     pill.classList.remove('hidden');
     pill.classList.toggle('active', Boolean(state.updateBannerOpen));
     pill.setAttribute('aria-expanded', String(Boolean(state.updateBannerOpen)));
@@ -982,6 +1002,105 @@
     }
   }
 
+  function renderQuotaAlerts(snap) {
+    const orchBadge = $('orchestrator-badge');
+    if (orchBadge) {
+      const active = Boolean(snap?.orchestrator_active);
+      orchBadge.classList.toggle('hidden', !active);
+      if (active) {
+        orchBadge.textContent = t('alerts.orchestrator_badge');
+        setTip(orchBadge, t('alerts.orchestrator_tip'));
+      } else {
+        setTip(orchBadge, '');
+      }
+    }
+
+    const strip = $('quota-alerts-strip');
+    if (!strip) return;
+    const rawAlerts = Array.isArray(snap?.quota_alerts) ? snap.quota_alerts : [];
+    // Normal Collapses / Abnormal Auto-Surfaces: show warning/critical + actionable banked_reset_ready
+    const visible = rawAlerts.filter((al) => {
+      const sev = String(al?.severity || 'info').toLowerCase();
+      const code = String(al?.code || '').toLowerCase();
+      return sev === 'critical' || sev === 'warning' || code === 'banked_reset_ready';
+    });
+    if (!visible.length) {
+      strip.classList.add('hidden');
+      strip.innerHTML = '';
+      return;
+    }
+
+    const badgeForCode = (code) => {
+      const key = `alerts.code_${String(code || '').toLowerCase()}`;
+      const translated = t(key);
+      return translated === key ? t('alerts.code_default') : translated;
+    };
+
+    strip.classList.remove('hidden');
+    strip.innerHTML = visible
+      .slice(0, 4)
+      .map((al) => {
+        const sev = String(al?.severity || 'info').toLowerCase();
+        const cls = sev === 'critical' ? 'err' : sev === 'warning' ? 'warn' : 'info';
+        const code = String(al?.code || '').toLowerCase();
+        const badge = badgeForCode(code);
+        const actionBtn =
+          code === 'zero_cache_streak'
+            ? `<button type="button" class="btn-ghost btn-xs" data-alert-copy-compact="1">${escapeHtml(t('alerts.copy_compact_btn'))}</button>`
+            : '';
+        return `
+          <div class="quota-alert-row ${cls}">
+            <div class="quota-alert-copy">
+              <div class="quota-alert-head">
+                <span class="status-pill ${cls}">${escapeHtml(badge)}</span>
+                <span class="quota-alert-title">${escapeHtml(al?.title || badge)}</span>
+              </div>
+              ${al?.detail ? `<span class="quota-alert-detail">${escapeHtml(al.detail)}</span>` : ''}
+              ${al?.action_hint ? `<span class="quota-alert-hint">${escapeHtml(al.action_hint)}</span>` : ''}
+            </div>
+            ${actionBtn}
+          </div>`;
+      })
+      .join('');
+  }
+
+  function renderSimpleXrayMicroBar(bench) {
+    const strip = $('simple-xray-strip');
+    if (!strip) return;
+    const bd = bench?.context_breakdown;
+    const cats = (bd?.categories || []).filter((c) => (c.bytes || 0) > 0);
+    if (!cats.length || !bd?.total_bytes) {
+      strip.classList.add('hidden');
+      strip.innerHTML = '';
+      return;
+    }
+    const colorMap = {
+      file_reads: '#38bdf8',
+      command_outputs: '#f59e0b',
+      hyper_tools: '#10b981',
+      other_tools: '#a855f7',
+      thinking_text: '#6366f1',
+      user_system: '#64748b',
+    };
+    const top = [...cats].sort((a, b) => (b.bytes || 0) - (a.bytes || 0))[0];
+    const topLbl = top ? t(`context_pro.cat_${top.key}`, { defaultValue: top.key }) : '';
+    const segs = cats
+      .map((c) => {
+        const col = colorMap[c.key] || '#94a3b8';
+        const lbl = t(`context_pro.cat_${c.key}`, { defaultValue: c.key });
+        const tip = `${lbl}: ${c.share_pct}% (${fmtBytesShort(c.bytes)})`;
+        return `<span class="xray-seg" style="width:${Math.max(2, c.share_pct)}%;background:${col}" data-tip="${escapeHtml(tip)}"></span>`;
+      })
+      .join('');
+    strip.classList.remove('hidden');
+    strip.innerHTML = `
+      <div class="simple-xray-head">
+        <span class="simple-xray-lbl">${escapeHtml(t('alerts.micro_xray_label'))}</span>
+        ${top ? `<span class="simple-xray-top">${escapeHtml(topLbl)} ${top.share_pct}%</span>` : ''}
+      </div>
+      <div class="xray-bar micro" role="img" aria-label="${escapeHtml(t('alerts.micro_xray_label'))}">${segs}</div>`;
+  }
+
   function renderSnapshot(snap, state, onRollback, onSelectSession, onToggleDiff) {
     const cfg = snap.config || {};
     const eng = snap.engine || {};
@@ -990,8 +1109,10 @@
     const tree = snap.session_tree || null;
     const activeConvId = pulse?.conversation_id || bench?.conversation_id || '';
 
-    $('version-pill').textContent = `v${eng.version || snap.version || snap.update_state?.current_version || '0.6.0'}`;
+    $('version-pill').textContent = `v${eng.version || snap.version || snap.update_state?.current_version || '0.6.1'}`;
     renderUpdateRadar(snap, state);
+    renderQuotaAlerts(snap);
+    renderSimpleXrayMicroBar(bench);
     const isUds = snap.transport === 'uds-daemon';
     $('daemon-dot').classList.toggle('warn', !isUds);
     $('daemon-label').textContent = isUds
@@ -1008,16 +1129,16 @@
 
     const hChip = $('health-chip');
     hChip.className = 'status-pill';
-    hChip.title = '';
+    setTip(hChip, '');
     if (selectedSub && !selectedSub.active) {
       const endedOnTokenPeak = pulse?.health === 'red' && pulse?.health_reason !== 'error_loop';
       hChip.classList.add(endedOnTokenPeak ? 'muted-peak' : 'muted');
       hChip.textContent = t('subagents.done_pill');
-      if (endedOnTokenPeak) hChip.title = t('subagents.done_peak_hint');
+      if (endedOnTokenPeak) setTip(hChip, t('subagents.done_peak_hint'));
     } else if (pulse?.health_reason === 'error_loop') {
       hChip.classList.add(pulse.health === 'red' ? 'err' : 'warn');
       hChip.textContent = t('pulse.error_loop', { count: pulse.consecutive_error_streak || 2 });
-      if (pulse.repeat_error_signature) hChip.title = pulse.repeat_error_signature;
+      if (pulse.repeat_error_signature) setTip(hChip, pulse.repeat_error_signature);
     } else if (pulse?.health === 'red') {
       hChip.classList.add('err');
       hChip.textContent = selectedSub ? t('subagents.live_redline') : t('pulse.redline');
@@ -1027,7 +1148,7 @@
     } else if (pulse?.recently_compacted && !selectedSub) {
       hChip.classList.add('ok');
       hChip.textContent = t('pulse.compacted');
-      hChip.title = t('pulse.compacted_hint', { ctx: ((pulse?.total_tokens || 0) / 1000).toFixed(1) });
+      setTip(hChip, t('pulse.compacted_hint', { ctx: ((pulse?.total_tokens || 0) / 1000).toFixed(1) }));
     } else {
       hChip.classList.add('ok');
       hChip.textContent = t('pulse.healthy');
@@ -1057,9 +1178,12 @@
         : '—';
     const cacheTabEl = $('s-cache')?.closest('.kpi-tab');
     if (cacheTabEl) {
-      cacheTabEl.title = stepHitPct !== null && sessHitPct !== null
-        ? t('pulse.cache_step_vs_session', { step: stepHitPct, avg: sessHitPct })
-        : '';
+      setTip(
+        cacheTabEl,
+        stepHitPct !== null && sessHitPct !== null
+          ? t('pulse.cache_step_vs_session', { step: stepHitPct, avg: sessHitPct })
+          : ''
+      );
     }
 
     const sessionHyperTurns = bench?.hyper_tool_calls ?? 0;
@@ -1067,7 +1191,7 @@
     const llmP50 = bench?.median_llm_ms || 0;
     const estSavedMs = turnsBasis > 0 && llmP50 > 0 ? turnsBasis * llmP50 : 0;
     $('s-saved').textContent = fmtSec(estSavedMs);
-    $('s-saved-cell').title = t('kpi.est_saved_hint', { turns: turnsBasis });
+    setTip($('s-saved-cell'), t('kpi.est_saved_hint', { turns: turnsBasis }));
 
     const alertEl = $('cliff-alert');
     if (pulse?.consecutive_error_streak >= 2) {
@@ -1113,10 +1237,13 @@
         txColBadge.textContent = isRace
           ? t('subagents.collision_race_badge', { count: (topCol.rel_paths || []).length || 1 })
           : t('subagents.collision_shared_badge', { count: topCol.writer_count || 2 });
-        txColBadge.title = t('subagents.collision_tip', {
-          writers: topCol.writer_count || 2,
-          files: (topCol.rel_paths || []).join(', ') || 'workspace',
-        });
+        setTip(
+          txColBadge,
+          t('subagents.collision_tip', {
+            writers: topCol.writer_count || 2,
+            files: (topCol.rel_paths || []).join(', ') || 'workspace',
+          })
+        );
         txColBadge.classList.remove('hidden');
       } else {
         txColBadge.classList.add('hidden');
@@ -1306,7 +1433,7 @@
         <rect x="7.05" y="4.6" width="1.9" height="6.8" rx="0.95" fill="currentColor" fill-opacity="0.75"/>
         <rect x="11.0" y="6.2" width="1.9" height="3.6" rx="0.95" fill="currentColor" fill-opacity="0.55"/>`;
     }
-    return `<span class="radar-glyph ${st}" title="${tip}"><svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" aria-hidden="true">${inner}</svg></span>`;
+    return `<span class="radar-glyph ${st}" data-tip="${tip}"><svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" aria-hidden="true">${inner}</svg></span>`;
   }
 
   function renderSoundIcon(enabled) {
@@ -1328,7 +1455,7 @@
     const cleanTitle = stripRedundantCodePrefix(it.title || `#${shortId}`, it.code, it.group);
     const tip = isCodex ? t('sessions.open_codex') : t('sessions.jump_agy_tip');
     return `
-      <button type="button" class="radar-row ${escapeHtml(st)}" data-radar-client="${escapeHtml(it.client)}" data-radar-id="${escapeHtml(it.id)}" data-radar-uri="${escapeHtml(it.open_url || '')}" title="${escapeHtml(tip)}">
+      <button type="button" class="radar-row ${escapeHtml(st)}" data-radar-client="${escapeHtml(it.client)}" data-radar-id="${escapeHtml(it.id)}" data-radar-uri="${escapeHtml(it.open_url || '')}" data-tip="${escapeHtml(tip)}" aria-label="${escapeHtml(cleanTitle)}">
         <span class="radar-row-main">
           ${renderRadarGlyph(st, 15, glyphStyle)}
           ${clientBadge}
@@ -1385,7 +1512,7 @@
         namerBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5l3 3-8 8-3-3 8-8z"/><path d="M8.5 4.5l3 3"/><path d="M13 1v2M12 2h2M3 1v1.5M2.25 1.75h1.5"/></svg>`;
       }
       const nTip = t('radar.sync_titles_tip');
-      namerBtn.title = nTip;
+      setTip(namerBtn, nTip);
       namerBtn.setAttribute('aria-label', nTip);
     }
 
@@ -1395,16 +1522,17 @@
       soundBtn.innerHTML = renderSoundIcon(soundOn);
       soundBtn.classList.toggle('muted', !soundOn);
       const sTip = soundOn ? t('radar.sound_on_tip') : t('radar.sound_off_tip');
-      soundBtn.title = sTip;
+      setTip(soundBtn, sTip);
       soundBtn.setAttribute('aria-label', sTip);
     }
 
     const recentBtn = $('btn-radar-recent');
     const recentDrawer = $('radar-recent-drawer');
-    const showRecent = Boolean(state.radarRecentOpen) || att.length === 0;
+    // Normal Collapses / Abnormal Auto-Surfaces: keep recent drawer collapsed unless user opens it
+    const showRecent = Boolean(state.radarRecentOpen);
     if (recentBtn) {
-      recentBtn.classList.toggle('hidden', rec.length === 0 || att.length === 0);
-      recentBtn.setAttribute('aria-expanded', String(Boolean(state.radarRecentOpen)));
+      recentBtn.classList.toggle('hidden', rec.length === 0);
+      recentBtn.setAttribute('aria-expanded', String(showRecent));
     }
 
     const attEl = $('radar-attention-list');
@@ -1535,9 +1663,9 @@
             )}" data-short-id="${escapeHtml(shortId)}">${escapeHtml(t('sessions.open_codex'))}</a>`
           : `<button type="button" class="btn-ghost btn-xs" data-inspect-agy="${escapeHtml(it.id)}">${escapeHtml(
               t('sessions.inspect_agy')
-            )}</button><button type="button" class="btn-accent btn-xs" data-jump-agy="${escapeHtml(it.id)}" title="${escapeHtml(
+            )}</button><button type="button" class="btn-accent btn-xs" data-jump-agy="${escapeHtml(it.id)}" data-tip="${escapeHtml(
               t('sessions.jump_agy_tip')
-            )}">${escapeHtml(t('sessions.jump_agy'))}</button>`;
+            )}" aria-label="${escapeHtml(t('sessions.jump_agy_tip'))}">${escapeHtml(t('sessions.jump_agy'))}</button>`;
 
         return `
           <article class="sess-card">

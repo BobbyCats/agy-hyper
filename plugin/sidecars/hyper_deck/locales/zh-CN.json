@@ -400,6 +400,22 @@
     "age_s": "{{n}}秒前",
     "age_m": "{{n}}分钟前",
     "age_h": "{{n}}小时前",
-    "age_d": "{{n}}天前"
+    "age_d": "{{n}}天前",
+    "orchestrator_badge": "编排模式",
+    "alert_critical_tag": "严重",
+    "alert_warning_tag": "预警",
+    "alert_more": "另有 {{count}} 条"
+  },
+  "alerts": {
+    "orchestrator_badge": "编排模式",
+    "orchestrator_tip": "当前为 Antigravity 多模型编排运行，规划与执行模型切换属正常现象",
+    "code_zero_cache_streak": "零缓存连击",
+    "code_four_x_agent_risk": "4× 额度风险",
+    "code_banked_reset_ready": "<20% 储备可重置",
+    "code_split_cache_drop": "缓存切换损耗",
+    "code_orchestrator_active": "编排协作",
+    "code_default": "遥测提醒",
+    "micro_xray_label": "上下文构成",
+    "copy_compact_btn": "复制 /compact"
   }
 }

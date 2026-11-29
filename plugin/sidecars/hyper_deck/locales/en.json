@@ -400,6 +400,22 @@
     "age_s": "{{n}}s ago",
     "age_m": "{{n}}m ago",
     "age_h": "{{n}}h ago",
-    "age_d": "{{n}}d ago"
+    "age_d": "{{n}}d ago",
+    "orchestrator_badge": "Orchestrator",
+    "alert_critical_tag": "Critical",
+    "alert_warning_tag": "Warning",
+    "alert_more": "+{{count}} more"
+  },
+  "alerts": {
+    "orchestrator_badge": "Orchestrator",
+    "orchestrator_tip": "Intentional Orchestrator multi-model run active — planner/executor transitions are expected",
+    "code_zero_cache_streak": "Quota Bleed",
+    "code_four_x_agent_risk": "4x Agent Risk",
+    "code_banked_reset_ready": "<20% Banked Reset",
+    "code_split_cache_drop": "Split Cache Drop",
+    "code_orchestrator_active": "Orchestrator",
+    "code_default": "Telemetry Alert",
+    "micro_xray_label": "Context Mix",
+    "copy_compact_btn": "Copy /compact"
   }
 }

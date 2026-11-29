@@ -1,9 +1,20 @@
 (() => {
-  const { $, apiFetch, copyTextReliable, initThemeSync, isDark, showToast, t } = window.HyperDeck.api;
+  const {
+    $,
+    apiFetch,
+    copyTextReliable,
+    initCustomSelect,
+    initCustomTooltips,
+    initThemeSync,
+    isDark,
+    showToast,
+    t,
+  } = window.HyperDeck.api;
   const { renderFullContextChart, renderHeroChart, renderUsageChart, renderWaterfallChart, resizeAllCharts } = window.HyperDeck.charts;
   const { renderAuditPanel, renderLiveRadar, renderSessionsView, renderSnapshot, renderUsageReport, renderWarmthMeter } = window.HyperDeck.render;
 
   const SUPPORTED_LANGS = ['en', 'zh-CN', 'ja'];
+  const CURRENCIES = ['USD', 'CNY', 'JPY', 'EUR', 'GBP', 'HKD', 'SGD', 'KRW'];
   const state = {
     lastSnap: null,
     lastUsage: null,
@@ -854,6 +865,7 @@
     }
   }
 
+  initCustomTooltips();
   initThemeSync(() => {
     render();
     if (state.sharePreviewOpen) refreshSharePreview();
@@ -980,8 +992,11 @@
   document.querySelectorAll('.pro-tab').forEach((b) =>
     b.addEventListener('click', () => setProTab(b.dataset.protab))
   );
-  $('session-select').addEventListener('change', (e) => {
-    selectSession(e.target.value);
+  initCustomSelect('session-select', {
+    options: [{ value: '', label: t('app.session_latest') }],
+    value: '',
+    align: 'left',
+    onChange: (val) => selectSession(val),
   });
   $('btn-back-parent').addEventListener('click', () => {
     const rootId = state.lastSnap?.session_tree?.root_conversation_id || '';
@@ -993,12 +1008,25 @@
     setMode('pro');
   });
 
-  $('simple-currency-select')?.addEventListener('change', (e) => {
-    changeCurrency(e.target.value);
+  initCustomSelect('simple-currency-select', {
+    options: CURRENCIES,
+    value: 'USD',
+    align: 'right',
+    onChange: (val) => changeCurrency(val),
   });
 
-  $('usage-currency-select')?.addEventListener('change', (e) => {
-    changeCurrency(e.target.value);
+  initCustomSelect('usage-currency-select', {
+    options: CURRENCIES,
+    value: 'USD',
+    align: 'right',
+    onChange: (val) => changeCurrency(val),
+  });
+
+  $('quota-alerts-strip')?.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-alert-copy-compact]');
+    if (!btn) return;
+    const ok = await copyTextReliable('/compact');
+    showToast(ok ? t('pulse.copied_compact') : t('pulse.copy_fallback'));
   });
 
   $('btn-sync-fx')?.addEventListener('click', () => {

@@ -40,6 +40,18 @@ function escapeInlineScript(js) {
   return js.replace(/<\/script/gi, "<\\/script");
 }
 
+/**
+ * Forces bundled Zod inside `@modelcontextprotocol/ext-apps` into strict CSP jitless mode,
+ * removing its runtime `new Function("")` probe so zero `eval`/`new Function` tokens remain
+ * in strict `default-src 'none'` sandboxed HTML bundles.
+ */
+function stripCspUnsafeJitProbe(js) {
+  return js.replace(
+    /try\s*\{\s*return\s+new\s+Function\(\s*["']{2}\s*\)\s*,\s*(?:!0|true)\s*;?\s*\}\s*catch(?:\s*\([^)]*\))?\s*\{\s*return\s*(?:!1|false)\s*;?\s*\}/g,
+    "return!1"
+  );
+}
+
 function buildApp({ name, title, entryJs, extraCss, outFile }) {
   const result = esbuild.buildSync({
     entryPoints: [path.join(__dirname, "src", entryJs)],
@@ -53,7 +65,7 @@ function buildApp({ name, title, entryJs, extraCss, outFile }) {
     legalComments: "none",
   });
 
-  const jsCode = escapeInlineScript(result.outputFiles[0].text);
+  const jsCode = escapeInlineScript(stripCspUnsafeJitProbe(result.outputFiles[0].text));
   const appCss = fs.readFileSync(path.join(__dirname, "src", extraCss), "utf8");
   const combinedCss = minifyCss(`${themeCss}\n${appCss}`);
 
@@ -89,7 +101,7 @@ buildApp({
 
 buildApp({
   name: "cockpit",
-  title: "AGY Hyper — Telemetry Cockpit",
+  title: "AGY Hyper — Session Action Strip",
   entryJs: "cockpit.js",
   extraCss: "cockpit.css",
   outFile: "cockpit.html",
