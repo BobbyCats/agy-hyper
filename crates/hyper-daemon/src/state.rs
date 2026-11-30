@@ -891,6 +891,18 @@ impl DaemonState {
         Ok(self.config.clone())
     }
 
+    pub fn set_burn_pet(
+        &mut self,
+        pet_id: Option<&str>,
+        size: Option<&str>,
+    ) -> Result<HyperConfig, String> {
+        let mut config = self.config.clone();
+        config.set_burn_pet(pet_id, size).map_err(|e| e.to_string())?;
+        config.save().map_err(|e| e.to_string())?;
+        self.config = config;
+        Ok(self.config.clone())
+    }
+
     pub fn set_currency(&mut self, currency: &str) -> Result<HyperConfig, String> {
         self.config
             .set_currency(currency)

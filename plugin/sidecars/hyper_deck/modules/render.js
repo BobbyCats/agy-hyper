@@ -1775,7 +1775,57 @@
     });
   }
 
+  function renderBurnPetControls(prefs, saving, failed, onChange) {
+    const controls = $('burn-pet-controls');
+    const signature = JSON.stringify([prefs, saving, failed, t('deck.pet_controls')]);
+    if (controls.dataset.rendered === signature) return;
+    controls.dataset.rendered = signature;
+    const focused = controls.contains(document.activeElement) ? document.activeElement.dataset.petControl : null;
+    if (!prefs) {
+      controls.textContent = failed ? t('deck.pet_unavailable') : '';
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    const group = (field, label, selected, choices, showLabel = true) => {
+      const section = document.createElement('div');
+      section.className = 'burn-pet-group';
+      section.setAttribute('role', 'group');
+      section.setAttribute('aria-label', label);
+      if (showLabel) {
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        section.append(caption);
+      }
+      for (const [value, text] of choices) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'win-btn';
+        button.dataset.petControl = field + ':' + value;
+        button.textContent = text;
+        button.disabled = saving;
+        button.setAttribute('aria-pressed', String(value === selected));
+        button.addEventListener('click', () => onChange({ [field]: value }));
+        section.append(button);
+      }
+      fragment.append(section);
+    };
+    group('enabled', t('deck.pet_controls'), prefs.enabled, [[true, t('deck.pet_on')], [false, t('deck.pet_off')]], false);
+    const activePack = prefs.packs.find(({ id }) => id === prefs.active_id);
+    const auto = t('menubar.pet_auto');
+    const autoLabel = prefs.selected_id ? auto : auto + ' · ' + (activePack?.displayName ?? t('menubar.pet_builtin'));
+    group('pet_id', t('deck.pet_pack'), prefs.selected_id || '', [
+      ['', autoLabel],
+      ...prefs.packs.map(({ id, displayName }) => [id, displayName]),
+      ['builtin:ember', t('menubar.pet_builtin')],
+    ]);
+    group('size', t('deck.pet_size'), prefs.size, [['sm', '88px'], ['md', '112px'], ['lg', '144px']]);
+    group('sfw', t('deck.pet_flavor'), prefs.sfw, [[false, t('menubar.pet_noir')], [true, t('menubar.pet_sfw')]]);
+    controls.replaceChildren(fragment);
+    if (focused) [...controls.querySelectorAll('button')].find((button) => button.dataset.petControl === focused)?.focus();
+  }
+
   root.render = {
+    renderBurnPetControls,
     renderWarmthMeter,
     renderSnapshot,
     renderUsageReport,

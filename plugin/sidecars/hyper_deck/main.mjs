@@ -11,6 +11,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { burnPetRequests, petPreferences, scanPetPacks } from './burn-pets.mjs';
 import { createLiveQuota } from './live-quota.mjs';
 import { MAX_PNG_BYTES, revealShareFile, saveShareFile, shareLanguage } from './share-files.mjs';
 
@@ -840,6 +841,33 @@ async function getSessions(params = {}) {
   return await runCliJson(args);
 }
 
+function getPets() {
+  let config = {};
+  try {
+    config = JSON.parse(readFileSync(join(resolveDataDir(), 'config.json'), 'utf8')) ?? {};
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+      return { ok: false, error: 'Pet preferences unavailable' };
+    }
+  }
+  return petPreferences(config, scanPetPacks());
+}
+
+async function setBurnPet(body) {
+  try {
+    const requests = burnPetRequests(body);
+    let config;
+    for (const request of requests) {
+      const response = await callDaemon(request);
+      if (response?.status !== 'ok') return { ok: false, error: response?.message || 'Pet preferences unavailable' };
+      config = response.data;
+    }
+    return config ? petPreferences(config, scanPetPacks()) : getPets();
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
 async function getRadar(recentLimit = 6) {
   const recent = Number.isFinite(Number(recentLimit)) ? Math.max(1, Math.min(24, Math.trunc(Number(recentLimit)))) : 6;
   try {
@@ -1213,6 +1241,9 @@ async function startSidecarNative() {
     }
   }, 'GET');
 
+  app.api('/api/pets', getPets, 'GET');
+  app.api('/api/burn-pet', setBurnPet, 'POST');
+
   app.api('/api/radar', async (data) => {
     try {
       return await getRadar(data?.recent ?? 6);
@@ -1451,6 +1482,17 @@ function startStandaloneHttp() {
           limit: url.searchParams.get('limit') || '150',
         });
         return sendJson(200, rep);
+      }
+      if (pathname === '/api/pets' && req.method === 'GET') {
+        return sendJson(200, getPets());
+      }
+      if (pathname === '/api/burn-pet' && req.method === 'POST') {
+        if (req.headers['sec-fetch-site'] === 'cross-site' ||
+            !/^application\/json(?:$|;)/i.test(req.headers['content-type'] || '')) {
+          return sendJson(403, { ok: false, error: 'Local JSON request required' });
+        }
+        const result = await setBurnPet(await readBody(req, 65536));
+        return sendJson(result.ok ? 200 : 400, result);
       }
       if (pathname === '/api/radar' && req.method === 'GET') {
         return sendJson(200, await getRadar(url.searchParams.get('recent') || '6'));

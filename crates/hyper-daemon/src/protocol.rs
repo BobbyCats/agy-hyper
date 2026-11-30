@@ -99,6 +99,12 @@ pub enum DaemonRequest {
         key: String,
         value: bool,
     },
+    SetBurnPet {
+        #[serde(default)]
+        pet_id: Option<String>,
+        #[serde(default)]
+        size: Option<String>,
+    },
     SetCurrency {
         currency: String,
     },

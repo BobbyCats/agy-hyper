@@ -243,28 +243,20 @@ fn handle_line(
     // concurrent MCP tools and lifecycle hooks are never blocked by 2.5s UI polling.
     match req {
         DaemonRequest::SessionRadar { recent_limit } => {
-            let (sound_enabled, ui_language, glyph_style) = state
-                .lock()
-                .map(|g| {
-                    let c = g.config_clone();
-                    (c.enable_radar_sound, c.ui_language, c.radar_glyph_style)
-                })
-                .unwrap_or_else(|_| {
-                    (
-                        true,
-                        hyper_core::config::default_ui_language(),
-                        hyper_core::config::default_radar_glyph_style(),
-                    )
-                });
+            let cfg = state.lock().map(|g| g.config_clone()).unwrap_or_default();
             let (ledger_snap, focus_snap) = radar.snapshot_runtime();
             let mut resp = build_session_radar(
                 recent_limit,
-                sound_enabled,
+                cfg.enable_radar_sound,
                 Some(&ledger_snap),
                 focus_snap,
             );
-            resp.ui_language = ui_language;
-            resp.glyph_style = glyph_style;
+            resp.ui_language = cfg.ui_language;
+            resp.glyph_style = cfg.radar_glyph_style;
+            resp.burn_pet_enabled = Some(cfg.burn_pet_enabled);
+            resp.burn_pet_id = Some(cfg.burn_pet_id);
+            resp.burn_pet_sfw = Some(cfg.burn_pet_sfw);
+            resp.burn_pet_size = Some(cfg.burn_pet_size);
             radar.cache_snapshot(&resp);
             return DaemonResponse::ok(resp);
         }
@@ -620,6 +612,12 @@ fn handle_line(
             Ok(cfg) => DaemonResponse::ok(cfg),
             Err(e) => DaemonResponse::err(e),
         },
+        DaemonRequest::SetBurnPet { pet_id, size } => {
+            match guard.set_burn_pet(pet_id.as_deref(), size.as_deref()) {
+                Ok(cfg) => DaemonResponse::ok(cfg),
+                Err(e) => DaemonResponse::err(e),
+            }
+        }
         DaemonRequest::SetCurrency { currency } => match guard.set_currency(&currency) {
             Ok(cfg) => DaemonResponse::ok(cfg),
             Err(e) => DaemonResponse::err(e),
@@ -1467,6 +1465,21 @@ mod tests {
         assert!(!body.contains('"'));
         assert!(!body.contains('\n'));
         assert!(!body.contains('\\'));
+    }
+
+    #[test]
+    fn parses_burn_pet_preference_patch() {
+        let req: DaemonRequest = serde_json::from_str(
+            r#"{"op":"set_burn_pet","pet_id":" ember "}"#,
+        )
+        .unwrap();
+        let DaemonRequest::SetBurnPet { pet_id, size } = req else {
+            panic!("expected SetBurnPet");
+        };
+        let mut cfg = HyperConfig::default();
+        cfg.set_burn_pet(pet_id.as_deref(), size.as_deref()).unwrap();
+        assert_eq!(cfg.burn_pet_id, "ember");
+        assert_eq!(cfg.burn_pet_size, "md");
     }
 
     #[test]

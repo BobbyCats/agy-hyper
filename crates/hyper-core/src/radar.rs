@@ -108,6 +108,14 @@ pub struct SessionRadarResponse {
     pub unread_count: usize,
     pub running_count: usize,
     pub sound_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn_pet_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn_pet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn_pet_sfw: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn_pet_size: Option<String>,
     #[serde(default = "crate::config::default_ui_language")]
     pub ui_language: String,
     #[serde(default = "crate::config::default_radar_glyph_style")]
@@ -1009,6 +1017,10 @@ pub fn build_session_radar_with_paths(
         sound_enabled,
         ui_language: crate::config::default_ui_language(),
         glyph_style: crate::config::default_radar_glyph_style(),
+        burn_pet_enabled: None,
+        burn_pet_id: None,
+        burn_pet_sfw: None,
+        burn_pet_size: None,
         elapsed_ms,
         attention_items,
         recent_items: idle_items,
@@ -1208,6 +1220,10 @@ mod tests {
             sound_enabled: false,
             ui_language: "en".into(),
             glyph_style: "minimal".into(),
+            burn_pet_enabled: None,
+            burn_pet_id: None,
+            burn_pet_sfw: None,
+            burn_pet_size: None,
             elapsed_ms: 1.5,
             attention_items: vec![
                 mk("w1", "agy", SessionLiveState::Waiting, "approval_gate", 45),

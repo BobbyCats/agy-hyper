@@ -11,7 +11,7 @@
     t,
   } = window.HyperDeck.api;
   const { renderFullContextChart, renderHeroChart, renderUsageChart, renderWaterfallChart, resizeAllCharts } = window.HyperDeck.charts;
-  const { renderAuditPanel, renderLiveRadar, renderSessionsView, renderSnapshot, renderUsageReport, renderWarmthMeter } = window.HyperDeck.render;
+  const { renderBurnPetControls, renderAuditPanel, renderLiveRadar, renderSessionsView, renderSnapshot, renderUsageReport, renderWarmthMeter } = window.HyperDeck.render;
 
   const SUPPORTED_LANGS = ['en', 'zh-CN', 'ja'];
   const CURRENCIES = ['USD', 'CNY', 'JPY', 'EUR', 'GBP', 'HKD', 'SGD', 'KRW'];
@@ -370,34 +370,64 @@
   }
 
   let petSaving = false;
-  let petEnabled;
+  let petPrefs;
+  let petReading = false;
+  let petWriteVersion = 0;
+  let petReadFailed = false;
   let quotaPending = false;
   let quotaCheckedAt = 0;
 
+  function petIsEnabled() {
+    const snapshot = state.lastSnap?.config?.burn_pet_enabled;
+    return state.tab === 'burn' ? (petPrefs?.enabled ?? Boolean(snapshot)) : (snapshot ?? petPrefs?.enabled ?? false);
+  }
+
   function renderPet() {
-    const enabled = petEnabled ?? Boolean(state.lastSnap?.config?.burn_pet_enabled);
+    const enabled = petIsEnabled();
     const hint = t(enabled ? 'deck.pet_on' : 'deck.pet_off');
     for (const id of ['btn-pet-top', 'btn-pet-engine']) {
       const button = $(id);
-      button.disabled = petSaving || !state.lastSnap?.config;
+      button.disabled = petSaving || (!petPrefs && !state.lastSnap?.config);
       button.setAttribute('aria-pressed', String(enabled));
       button.setAttribute('aria-label', hint);
       button.dataset.tip = hint;
     }
     $('btn-pet-engine').textContent = hint;
+    if (state.tab === 'burn') renderBurnPetControls(petPrefs, petSaving, petReadFailed, savePet);
   }
 
-  async function togglePet() {
+  async function pollPets() {
+    if (petReading || petSaving || state.tab !== 'burn') return;
+    petReading = true;
+    const version = petWriteVersion;
+    try {
+      const prefs = await apiFetch('/api/pets', { method: 'GET' }).then((response) => response.json());
+      if (!prefs.ok) throw new Error(prefs.error);
+      if (version === petWriteVersion) {
+        petPrefs = prefs;
+        petReadFailed = false;
+      }
+    } catch {
+      if (version === petWriteVersion) petReadFailed = true;
+    } finally {
+      petReading = false;
+      renderPet();
+    }
+  }
+
+  function togglePet() {
+    return savePet({ enabled: !petIsEnabled() });
+  }
+
+  async function savePet(change) {
     if (petSaving) return;
-    const next = !(petEnabled ?? Boolean(state.lastSnap?.config?.burn_pet_enabled));
     petSaving = true;
+    petWriteVersion += 1;
     renderPet();
     try {
-      await postJson('/api/ui-prefs', { burn_pet_enabled: next });
-      petEnabled = next;
-      showToast(t(next ? 'deck.pet_on' : 'deck.pet_off'));
-      await poll(true);
-      petEnabled = undefined;
+      petPrefs = await postJson('/api/burn-pet', change);
+      if (state.lastSnap?.config) state.lastSnap.config.burn_pet_enabled = petPrefs.enabled;
+      petReadFailed = false;
     } catch {
       showToast(t('deck.pet_failed'));
     } finally {
@@ -772,6 +802,7 @@
       button.setAttribute('aria-pressed', String(active));
     });
     if (state.tab === 'burn') {
+      pollPets();
       pollUsage();
       pollAudit();
       if (!state.sharePreviewOpen) {
@@ -1385,6 +1416,7 @@
         if (state.tab === 'live' || state.tab === 'burn') pollQuota();
         if (state.tab === 'burn' && !quotaPending) renderQuotaStatus();
       }, 20000);
+      setInterval(pollPets, 15000);
       setInterval(() => { if (state.lastSnap) renderWarmthMeter(state.lastSnap); }, 1000);
     });
 })();

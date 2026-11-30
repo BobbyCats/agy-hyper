@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import ImageIO
 import Darwin
 import Foundation
 import SwiftUI
@@ -111,6 +113,10 @@ struct SessionRadarPayload: Decodable, Equatable {
     let attention_items: [RadarSessionItem]
     let recent_items: [RadarSessionItem]
     let quota_alerts: [QuotaAlertItem]?
+    let burn_pet_enabled: Bool?
+    let burn_pet_id: String?
+    let burn_pet_sfw: Bool?
+    let burn_pet_size: String?
     let orchestrator_active: Bool?
 
     init(
@@ -125,6 +131,10 @@ struct SessionRadarPayload: Decodable, Equatable {
         attention_items: [RadarSessionItem],
         recent_items: [RadarSessionItem],
         quota_alerts: [QuotaAlertItem]? = nil,
+        burn_pet_enabled: Bool? = nil,
+        burn_pet_id: String? = nil,
+        burn_pet_sfw: Bool? = nil,
+        burn_pet_size: String? = nil,
         orchestrator_active: Bool? = nil
     ) {
         self.ok = ok
@@ -138,6 +148,10 @@ struct SessionRadarPayload: Decodable, Equatable {
         self.attention_items = attention_items
         self.recent_items = recent_items
         self.quota_alerts = quota_alerts
+        self.burn_pet_enabled = burn_pet_enabled
+        self.burn_pet_id = burn_pet_id
+        self.burn_pet_sfw = burn_pet_sfw
+        self.burn_pet_size = burn_pet_size
         self.orchestrator_active = orchestrator_active
     }
 }
@@ -175,6 +189,7 @@ final class SharedLocalizer: @unchecked Sendable {
         let arg0 = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
         let binDir = arg0.deletingLastPathComponent()
         let candidates = [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("plugin/sidecars/hyper_deck/locales"),
             binDir.deletingLastPathComponent().appendingPathComponent("sidecars/hyper_deck/locales"),
             binDir.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("plugin/sidecars/hyper_deck/locales"),
             URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini/config/plugins/agy-hyper/sidecars/hyper_deck/locales"),
@@ -303,6 +318,8 @@ final class RadarStore: ObservableObject {
     @Published var isSyncingTitles: Bool = false
     let i18n = SharedLocalizer()
     private var lastAlertFetchAt: Date = .distantPast
+    private var refreshGeneration = 0
+    private var polling = false
 
     var abnormalAlerts: [QuotaAlertItem] {
         quotaAlerts.filter { $0.isAbnormal }
@@ -313,8 +330,48 @@ final class RadarStore: ObservableObject {
     }
 
     func refresh(forceAlerts: Bool = false) {
+        refreshGeneration += 1
         let fetched = HyperUdsClient.fetchRadar()
+        let snapshot = Self.fetchRadarAlerts(fetched, refreshAlerts: shouldFetchAlerts(forceAlerts))
+        applyRadar(fetched, snapshot: snapshot)
+    }
+
+    func pollRadar(onUpdate: @escaping @MainActor () -> Void) {
+        guard !polling else { return }
+        polling = true
+        let generation = refreshGeneration
+        let refreshAlerts = shouldFetchAlerts(false)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fetched = HyperUdsClient.fetchRadar()
+            let snapshot = Self.fetchRadarAlerts(fetched, refreshAlerts: refreshAlerts)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.polling = false
+                guard self.refreshGeneration == generation else { return }
+                self.applyRadar(fetched, snapshot: snapshot)
+                onUpdate()
+            }
+        }
+    }
+
+    private func shouldFetchAlerts(_ force: Bool) -> Bool {
+        force || Date().timeIntervalSince(lastAlertFetchAt) >= 6
+    }
+
+    private nonisolated static func fetchRadarAlerts(
+        _ payload: SessionRadarPayload?, refreshAlerts: Bool
+    ) -> SnapshotAlertsPayload? {
+        guard let payload, refreshAlerts, payload.quota_alerts == nil,
+              payload.orchestrator_active == nil else { return nil }
+        return HyperUdsClient.fetchSnapshotAlerts()
+    }
+
+    private func applyRadar(_ fetched: SessionRadarPayload?, snapshot: SnapshotAlertsPayload?) {
         if let p = fetched {
+            if let enabled = p.burn_pet_enabled, burnPetEnabled != enabled { burnPetEnabled = enabled }
+            if let id = p.burn_pet_id, burnPetID != id { burnPetID = id }
+            if let size = p.burn_pet_size, burnPetSize != size { burnPetSize = size }
+            if let sfw = p.burn_pet_sfw, burnPetSFW != sfw { burnPetSFW = sfw }
             let resolved = i18n.resolveLanguage(p.ui_language)
             if lang != resolved { lang = resolved }
             if let gs = p.glyph_style, !gs.isEmpty, glyphStyle != gs {
@@ -325,14 +382,12 @@ final class RadarStore: ObservableObject {
                 let nextOrch = p.orchestrator_active ?? false
                 if quotaAlerts != nextAlerts { quotaAlerts = nextAlerts }
                 if orchestratorActive != nextOrch { orchestratorActive = nextOrch }
-            } else if forceAlerts || Date().timeIntervalSince(lastAlertFetchAt) >= 6.0 {
+            } else if let snapshot {
                 lastAlertFetchAt = Date()
-                if let snapAlerts = HyperUdsClient.fetchSnapshotAlerts() {
-                    let nextAlerts = snapAlerts.quota_alerts ?? []
-                    let nextOrch = snapAlerts.orchestrator_active ?? false
-                    if quotaAlerts != nextAlerts { quotaAlerts = nextAlerts }
-                    if orchestratorActive != nextOrch { orchestratorActive = nextOrch }
-                }
+                let nextAlerts = snapshot.quota_alerts ?? []
+                let nextOrch = snapshot.orchestrator_active ?? false
+                if quotaAlerts != nextAlerts { quotaAlerts = nextAlerts }
+                if orchestratorActive != nextOrch { orchestratorActive = nextOrch }
             }
         } else {
             if !quotaAlerts.isEmpty { quotaAlerts = [] }
@@ -345,6 +400,45 @@ final class RadarStore: ObservableObject {
 
     func t(_ key: String, _ vars: [String: String] = [:]) -> String {
         i18n.t(key, lang: lang, vars: vars)
+    }
+
+    @Published private(set) var burnPetEnabled = false
+    @Published private(set) var burnPetID = ""
+    @Published private(set) var burnPetSize = "md"
+    @Published private(set) var burnPetSFW = false
+
+    var burnPetState: BurnPetState {
+        if (payload?.waiting_count ?? 0) > 0 { return .waiting }
+        if (payload?.stalled_count ?? 0) > 0 || !abnormalAlerts.isEmpty { return .failed }
+        let running = payload?.running_count ?? 0
+        if running >= 2 || orchestratorActive { return .running }
+        if (payload?.unread_count ?? 0) > 0 { return .jumping }
+        return running == 1 ? .review : .idle
+    }
+
+    var burnPetFocus: RadarSessionItem? {
+        let wanted: String
+        switch burnPetState {
+        case .waiting: wanted = "waiting"
+        case .jumping: wanted = "unread"
+        default: return nil
+        }
+        return payload?.attention_items.first(where: { $0.live_state == wanted })
+    }
+
+    var burnPetHint: String? {
+        if burnPetFocus != nil { return t("menubar.pet_focus") }
+        if [.idle, .review].contains(burnPetState) { return t("menubar.pet_poke") }
+        return nil
+    }
+
+    func updatePet(_ request: [String: Any]) {
+        HyperUdsClient.sendJson(request)
+        refresh()
+    }
+
+    func setBurnPetEnabled(_ enabled: Bool) {
+        updatePet(["op": "set_toggle", "key": "burn_pet_enabled", "value": enabled])
     }
 
     func selectLanguage(_ code: String) {
@@ -881,6 +975,16 @@ struct RadarPopoverRootView: View {
 
                 Spacer(minLength: 6)
 
+                Button {
+                    store.setBurnPetEnabled(!store.burnPetEnabled)
+                } label: {
+                    Image(systemName: store.burnPetEnabled ? "flame.fill" : "flame")
+                        .foregroundStyle(store.burnPetEnabled ? Color.orange : Color.secondary)
+                }
+                .buttonStyle(RadarControlButtonStyle())
+                .accessibilityLabel(store.t("menubar.pet_toggle"))
+                .help(store.t("menubar.pet_toggle"))
+
                 // Compact i18n Switcher (synced with Hyper Deck)
                 HStack(spacing: 2) {
                     ForEach(langChoices, id: \.code) { item in
@@ -1117,6 +1221,703 @@ struct RadarPopoverRootView: View {
 
 // MARK: - AppKit StatusBar Host + SwiftUI Popover Controller
 
+// MARK: - Burn Pet
+
+enum BurnPetState: Int, CaseIterable {
+    case idle, right, left, waving, jumping, failed, waiting, running, review
+
+    var beats: [Int] {
+        switch self {
+        case .idle: [280, 110, 110, 140, 140, 320]
+        case .right, .left: [120, 120, 120, 120, 120, 120, 120, 220]
+        case .waving: [140, 140, 140, 280]
+        case .jumping: [140, 140, 140, 140, 280]
+        case .failed: [140, 140, 140, 140, 140, 140, 140, 240]
+        case .waiting: [150, 150, 150, 150, 150, 260]
+        case .running: [120, 120, 120, 120, 120, 220]
+        case .review: [150, 150, 150, 150, 150, 280]
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .idle: "idle"
+        case .right, .left, .running: "running"
+        case .waving: "waving"
+        case .jumping: "jumping"
+        case .failed: "failed"
+        case .waiting: "waiting"
+        case .review: "review"
+        }
+    }
+
+    func frame(at elapsed: Double) -> Int {
+        let durations = beats
+        let period = Double(durations.reduce(0, +))
+        var phase = max(0, elapsed * 1000).truncatingRemainder(dividingBy: period)
+        for (index, duration) in durations.enumerated() {
+            if phase < Double(duration) { return index }
+            phase -= Double(duration)
+        }
+        return 0
+    }
+}
+
+struct BurnPetPack: Sendable {
+    struct Manifest: Decodable, Equatable, Sendable {
+        let id: String
+        let displayName: String
+        let description: String
+        let spritesheetPath: String
+    }
+
+    struct AtlasStamp: Equatable, Sendable {
+        let url: URL
+        let modifiedAt: Date?
+        let bytes: Int?
+        let createdAt: Date?
+    }
+
+    let manifest: Manifest
+    let stamp: AtlasStamp
+    let rows: [[CGImage]]
+}
+
+enum BurnPetPackLoader {
+    static let builtinID = "builtin:ember"
+    static let preferredID = "bobbycat-burn"
+
+    static var roots: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return [".gemini/antigravity/agy-hyper/pets", ".codex/pets"].map { home.appendingPathComponent($0) }
+    }
+
+    static func ordered(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.lexicographicallyPrecedes(rhs.utf8)
+    }
+
+    static func scan(reusing previous: [BurnPetPack]) -> [BurnPetPack] {
+        let cached = Dictionary(uniqueKeysWithValues: previous.map { ($0.manifest.id, $0) })
+        var packs: [String: BurnPetPack] = [:]
+        for root in roots {
+            let base = root.resolvingSymlinksInPath().standardizedFileURL
+            let children = (try? FileManager.default.contentsOfDirectory(
+                at: base, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+            )) ?? []
+            for directory in children.sorted(by: { ordered($0.lastPathComponent, $1.lastPathComponent) }) {
+                guard let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      values.isDirectory == true, values.isSymbolicLink != true,
+                      let pack = load(directory, cached: cached, ignoring: packs) else { continue }
+                packs[pack.manifest.id] = pack
+            }
+        }
+        return packs.values.sorted { ordered($0.manifest.id, $1.manifest.id) }
+    }
+
+    static func load(_ directory: URL) -> BurnPetPack? {
+        load(directory, cached: [:], ignoring: [:])
+    }
+
+    private static func load(
+        _ directory: URL, cached: [String: BurnPetPack], ignoring discovered: [String: BurnPetPack]
+    ) -> BurnPetPack? {
+        let base = directory.resolvingSymlinksInPath().standardizedFileURL
+        func confinedFile(_ path: String) -> URL? {
+            guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\\"),
+                  !path.contains("\0"), !path.split(separator: "/").contains("..") else { return nil }
+            let url = base.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
+            guard url.pathComponents.starts(with: base.pathComponents),
+                  url.pathComponents.count > base.pathComponents.count,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+            return url
+        }
+        guard let metadata = confinedFile("pet.json"),
+              let data = try? Data(contentsOf: metadata),
+              let manifest = try? JSONDecoder().decode(BurnPetPack.Manifest.self, from: data),
+              !manifest.id.isEmpty, manifest.id != ".", manifest.id != builtinID, discovered[manifest.id] == nil,
+              manifest.id.trimmingCharacters(in: .whitespacesAndNewlines) == manifest.id,
+              !manifest.id.contains(".."), !manifest.id.contains("/"), !manifest.id.contains("\\"),
+              !manifest.id.contains("\0"),
+              !manifest.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              ["png", "webp"].contains((manifest.spritesheetPath as NSString).pathExtension.lowercased()),
+              let imageURL = confinedFile(manifest.spritesheetPath),
+              let dates = try? imageURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey])
+        else { return nil }
+        let stamp = BurnPetPack.AtlasStamp(url: imageURL, modifiedAt: dates.contentModificationDate,
+                                          bytes: dates.fileSize, createdAt: dates.creationDate)
+        if let pack = cached[manifest.id], pack.stamp == stamp, pack.manifest == manifest { return pack }
+        guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+              let atlas = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              atlas.width.isMultiple(of: 8), atlas.height.isMultiple(of: 9) else { return nil }
+        let width = atlas.width / 8
+        let height = atlas.height / 9
+        var rows: [[CGImage]] = []
+        for state in BurnPetState.allCases {
+            var frames: [CGImage] = []
+            for column in state.beats.indices {
+                let rect = CGRect(x: column * width, y: state.rawValue * height, width: width, height: height)
+                guard let frame = atlas.cropping(to: rect) else { return nil }
+                frames.append(frame)
+            }
+            rows.append(frames)
+        }
+        return BurnPetPack(manifest: manifest, stamp: stamp, rows: rows)
+    }
+}
+
+private enum EmberArt {
+    static let coal = Color(red: 0.14, green: 0.12, blue: 0.13)
+    static let charcoal = Color(red: 0.27, green: 0.23, blue: 0.24)
+    static let vermilion = Color(red: 0.98, green: 0.29, blue: 0.14)
+    static let gold = Color(red: 1, green: 0.66, blue: 0.24)
+    static let sage = Color(red: 0.48, green: 0.73, blue: 0.48)
+    static let cream = Color(red: 1, green: 0.89, blue: 0.69)
+
+    static func oval(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Path {
+        Path(ellipseIn: CGRect(x: x, y: y, width: w, height: h))
+    }
+
+    static func stroke(_ context: GraphicsContext, _ points: [CGPoint], _ color: Color, width: Double) {
+        guard let first = points.first else { return }
+        var path = Path()
+        path.move(to: first)
+        path.addLines(Array(points.dropFirst()))
+        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+    }
+
+    static func mascot(_ context: GraphicsContext, state: BurnPetState, sfw: Bool, time: Double) {
+        let wave = sin(time * 9)
+        let sprint = [.running, .left, .right].contains(state)
+        let step = sprint ? wave * 5 : 0
+        let rise = state == .jumping ? abs(sin(time * 4)) * 9 : 0
+        let slump = state == .failed ? 5.0 : 0
+        context.fill(oval(22, 91, 69, 10), with: .color(coal.opacity(0.21 - rise * 0.01)))
+        var c = context
+        c.translateBy(x: 0, y: slump - rise)
+        if state == .left { c.translateBy(x: 112, y: 0); c.scaleBy(x: -1, y: 1) }
+        c.fill(oval(29 + step, 82, 22, 12), with: .color(coal))
+        c.fill(oval(62 - step, 82, 22, 12), with: .color(coal))
+
+        var flame = Path()
+        flame.move(to: CGPoint(x: 32, y: 57))
+        flame.addCurve(to: CGPoint(x: 56 + wave * 3, y: 8), control1: CGPoint(x: 23, y: 34),
+                       control2: CGPoint(x: 58, y: 35))
+        flame.addQuadCurve(to: CGPoint(x: 68, y: 34), control: CGPoint(x: 71, y: 21))
+        flame.addQuadCurve(to: CGPoint(x: 77, y: 23), control: CGPoint(x: 77, y: 31))
+        flame.addCurve(to: CGPoint(x: 75, y: 57), control1: CGPoint(x: 94, y: 39), control2: CGPoint(x: 87, y: 51))
+        flame.closeSubpath()
+        c.fill(flame, with: .linearGradient(Gradient(colors: [gold, vermilion, Color(red: 0.71, green: 0.15, blue: 0.1)]),
+                                           startPoint: CGPoint(x: 55, y: 9), endPoint: CGPoint(x: 55, y: 55)))
+        c.stroke(flame, with: .color(coal), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+
+        var body = Path()
+        body.move(to: CGPoint(x: 25, y: 70))
+        body.addCurve(to: CGPoint(x: 81, y: 45), control1: CGPoint(x: 17, y: 42), control2: CGPoint(x: 55, y: 31))
+        body.addCurve(to: CGPoint(x: 85, y: 82), control1: CGPoint(x: 96, y: 51), control2: CGPoint(x: 98, y: 71))
+        body.addCurve(to: CGPoint(x: 25, y: 70), control1: CGPoint(x: 70, y: 97), control2: CGPoint(x: 29, y: 94))
+        body.closeSubpath()
+        c.fill(body, with: .linearGradient(Gradient(colors: [charcoal, coal]), startPoint: .zero, endPoint: CGPoint(x: 62, y: 89)))
+        c.stroke(body, with: .color(Color.black.opacity(0.65)), lineWidth: 2)
+        var texture = c
+        texture.clip(to: body)
+        for index in 0..<60 {
+            let x = Double((index * 43) % 77) + 18
+            let y = Double((index * 31) % 49) + 43
+            texture.fill(oval(x, y, 1.5, 0.8), with: .color(cream.opacity(Double(index % 5) * 0.03)))
+        }
+        stroke(c, [CGPoint(x: 32, y: 54), CGPoint(x: 40, y: 49), CGPoint(x: 48, y: 47)], cream.opacity(0.22), width: 1.5)
+        let blink = time.truncatingRemainder(dividingBy: 4.2) > 4.03
+        let eyeHeight = blink || state == .failed ? 2.0 : (state == .waiting ? 9.0 : 6.0)
+        let shift = sprint ? 5.0 : 0
+        for x in [44 + shift, 64 + shift] {
+            c.fill(oval(x, 65 - eyeHeight / 2, 5, eyeHeight), with: .color(cream))
+        }
+        c.fill(oval(36, 72, 7, 3), with: .color(vermilion.opacity(0.76)))
+        c.fill(oval(72, 72, 7, 3), with: .color(vermilion.opacity(0.76)))
+        if state == .waiting || state == .jumping {
+            c.fill(oval(55, 73, 5, 6), with: .color(cream))
+        } else {
+            let curl: Double = state == .failed ? -2 : 2
+            stroke(c, [CGPoint(x: 54, y: 74), CGPoint(x: 57, y: 74 + curl), CGPoint(x: 61, y: 73)], cream, width: 1.5)
+        }
+
+        if state == .waving {
+            let x = 94 + wave * 3
+            stroke(c, [CGPoint(x: 83, y: 76), CGPoint(x: 92, y: 70), CGPoint(x: x, y: 60)], coal, width: 5)
+            c.fill(oval(x - 4, 53, 9, 10), with: .color(charcoal))
+        } else if state == .review || sprint {
+            let rect = CGRect(x: 25, y: 75 + step / 3, width: 16, height: 8)
+            c.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(sage))
+            c.stroke(Path(roundedRect: rect.insetBy(dx: 2, dy: 2), cornerRadius: 1), with: .color(coal.opacity(0.5)), lineWidth: 0.8)
+        } else if state == .idle && !sfw {
+            stroke(c, [CGPoint(x: 61, y: 75), CGPoint(x: 77, y: 78)], cream, width: 2)
+            c.fill(oval(76, 76, 3, 3), with: .color(vermilion))
+        }
+    }
+
+    static func particles(_ c: GraphicsContext, state: BurnPetState, sfw: Bool, time: Double) {
+        switch state {
+        case .waiting:
+            let radius = 42 + 5 * sin(time * 5)
+            let halo = oval(56 - radius, 57 - radius, radius * 2, radius * 2)
+            c.fill(halo, with: .radialGradient(Gradient(colors: [gold.opacity(0.05), gold.opacity(0.36), gold.opacity(0)]),
+                                              center: CGPoint(x: 56, y: 57), startRadius: 10, endRadius: radius))
+            c.stroke(halo, with: .color(gold.opacity(0.3 + 0.15 * sin(time * 5))), lineWidth: 1.2)
+        case .idle where !sfw:
+            for index in 0..<3 {
+                let phase = (time * 0.46 + Double(index) / 3).truncatingRemainder(dividingBy: 1)
+                let x = 77 + 22 * phase
+                let y = 75 - phase * 56
+                var wisp = Path()
+                wisp.move(to: CGPoint(x: x, y: y))
+                wisp.addQuadCurve(to: CGPoint(x: x + 3, y: y - 12),
+                                  control: CGPoint(x: x + sin(phase * 14) * 13, y: y - 6))
+                c.stroke(wisp, with: .color(Color(red: 0.48, green: 0.43, blue: 0.43).opacity(0.56 * sin(.pi * phase))), lineWidth: 1.5)
+            }
+        default: break
+        }
+
+        let burst = [.running, .left, .right].contains(state)
+        let count = burst ? 17 : state == .jumping ? 13 : state == .failed ? 8 : 5
+        for index in 0..<count {
+            let phase = (time * (burst ? 0.85 : state == .failed ? 0.27 : 0.56) + Double(index) * 0.173)
+                .truncatingRemainder(dividingBy: 1)
+            let spread = Double((index * 31) % 81) - 40
+            let x = 56 + spread * (0.56 + phase * 0.68) + sin(time * 4 + Double(index)) * 4
+            let y = state == .failed ? 25 + phase * 64 : 82 - phase * (burst ? 78 : 67)
+            let alpha = sin(.pi * phase)
+            if burst && index.isMultiple(of: 3) {
+                var scrap = c
+                scrap.translateBy(x: x, y: y)
+                scrap.rotate(by: .radians(time * 4 + Double(index)))
+                scrap.fill(Path(roundedRect: CGRect(x: -3, y: -1.5, width: 6, height: 3), cornerRadius: 0.5),
+                           with: .color(sage.opacity(alpha)))
+            } else if state == .jumping {
+                stroke(c, [CGPoint(x: x - 2, y: y), CGPoint(x: x + 2, y: y)], sage.opacity(alpha), width: 1.3)
+                stroke(c, [CGPoint(x: x, y: y - 2), CGPoint(x: x, y: y + 2)], sage.opacity(alpha), width: 1.3)
+            } else {
+                let color = state == .failed ? charcoal : (state == .waiting || sfw ? gold : vermilion)
+                let radius = burst ? 2.5 : 1.8
+                if sfw && state == .idle {
+                    c.fill(oval(x - 3, y - 3, 6, 6), with: .color(gold.opacity(alpha * 0.17)))
+                }
+                c.fill(oval(x, y, radius, radius), with: .color(color.opacity(alpha * 0.9)))
+            }
+        }
+    }
+}
+
+struct BurnPetPicture: View {
+    let pack: BurnPetPack?
+    let state: BurnPetState
+    let sfw: Bool
+    let time: Double
+    var motionTime: Double = 0
+    var grabbed = false
+    var velocity: Double = 0
+
+    var body: some View {
+        let impulse = exp(-8 * motionTime) * cos(18 * motionTime) * (grabbed ? 0.14 : -0.13)
+        let stretch = (grabbed ? 0.065 : 0) + impulse
+        ZStack {
+            Canvas { c, size in
+                var drawing = c
+                drawing.scaleBy(x: size.width / 112, y: size.height / 112)
+                EmberArt.particles(drawing, state: state, sfw: sfw, time: time)
+            }
+            Group {
+                if let pack {
+                    let frame = pack.rows[state.rawValue][state.frame(at: time)]
+                    Image(decorative: frame, scale: 1, orientation: .up)
+                        .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                } else {
+                    Canvas { c, size in
+                        var drawing = c
+                        drawing.scaleBy(x: size.width / 112, y: size.height / 112)
+                        EmberArt.mascot(drawing, state: state, sfw: sfw, time: time)
+                    }
+                }
+            }
+            .scaleEffect(x: 1 + stretch, y: 1 - stretch)
+            .rotationEffect(.degrees(max(-11, min(11, velocity / 48)) * (grabbed ? 1 : exp(-8 * motionTime))))
+            .offset(y: sin(time * 3.3) * 1.8)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+struct BurnPetHUD: View {
+    let status: String
+    let hint: String?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(status).font(.system(size: 11, weight: .semibold))
+            if let hint { Text(hint).font(.system(size: 9)).foregroundStyle(.secondary) }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(.primary.opacity(0.12)) }
+        .fixedSize()
+    }
+}
+
+@MainActor
+final class BurnPetMotion: ObservableObject {
+    @Published var pack: BurnPetPack?
+    @Published var hovered = false
+    @Published var grabbed = false
+    @Published var direction: BurnPetState?
+    @Published var velocity = 0.0
+    @Published var movedAt = Date.distantPast
+    @Published var poke: BurnPetState?
+}
+
+struct BurnPetPanelView: View {
+    @ObservedObject var store: RadarStore
+    @ObservedObject var motion: BurnPetMotion
+    @State private var stateStart = Date()
+    let size: CGFloat
+    static let hudHeight: CGFloat = 38
+
+    var body: some View {
+        let state = motion.direction ?? motion.poke ?? store.burnPetState
+        TimelineView(.animation(minimumInterval: 1.0 / 120.0)) { tick in
+            BurnPetPicture(pack: motion.pack, state: state, sfw: store.burnPetSFW,
+                           time: max(0, tick.date.timeIntervalSince(stateStart)),
+                           motionTime: max(0, tick.date.timeIntervalSince(motion.movedAt)),
+                           grabbed: motion.grabbed, velocity: motion.velocity)
+                .frame(width: size, height: size)
+        }
+        .onChange(of: state) { _, _ in stateStart = Date() }
+        .padding(.top, Self.hudHeight)
+        .frame(width: max(180, size))
+        .overlay(alignment: .top) {
+            if motion.hovered && !motion.grabbed {
+                BurnPetHUD(status: store.t("menubar.pet_" + state.label), hint: store.burnPetHint)
+            }
+        }
+    }
+}
+
+@MainActor
+final class BurnPetMouseView: NSView {
+    weak var controller: BurnPetPanelController?
+    private var hoverArea: NSTrackingArea?
+    var spriteSize: CGFloat = 112
+
+    private var spriteBounds: NSRect {
+        NSRect(x: (bounds.width - spriteSize) / 2, y: 0, width: spriteSize, height: spriteSize)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        spriteBounds.contains(convert(point, from: superview)) ? self : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: spriteBounds, options: [.activeAlways, .mouseEnteredAndExited],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { controller?.motion.hovered = true }
+    override func mouseExited(with event: NSEvent) { controller?.motion.hovered = false }
+    override func mouseDown(with event: NSEvent) { controller?.beginDrag(at: NSEvent.mouseLocation) }
+    override func mouseDragged(with event: NSEvent) { controller?.drag(to: NSEvent.mouseLocation) }
+    override func mouseUp(with event: NSEvent) { controller?.endDrag() }
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = controller?.makeMenu() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+    }
+}
+
+@MainActor
+final class BurnPetPanelController: NSObject {
+    let motion = BurnPetMotion()
+    private let store: RadarStore
+    private let onFocus: (RadarSessionItem) -> Void
+    private let panel: NSPanel
+    private let host: NSHostingView<BurnPetPanelView>
+    private let mouse = BurnPetMouseView()
+    private var packs: [BurnPetPack] = []
+    private var scanning = false
+    private var subscriptions: Set<AnyCancellable> = []
+    private var size: CGFloat = 0
+    private var firstPosition = true
+    private var mouseStart = NSPoint.zero
+    private var panelStart = NSPoint.zero
+    private var lastMouse = NSPoint.zero
+    private var lastDrag = Date.distantPast
+    private var pokeTask: Task<Void, Never>?
+    private static let positionKey = "BurnPetPanelOrigin"
+
+    init(store: RadarStore, onFocus: @escaping (RadarSessionItem) -> Void) {
+        self.store = store
+        self.onFocus = onFocus
+        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        host = NSHostingView(rootView: BurnPetPanelView(store: store, motion: motion, size: 112))
+        super.init()
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        let content = NSView()
+        panel.contentView = content
+        mouse.controller = self
+        for view in [host, mouse] as [NSView] {
+            view.frame = content.bounds
+            view.autoresizingMask = [.width, .height]
+            content.addSubview(view)
+        }
+        Publishers.CombineLatest3(store.$burnPetEnabled, store.$burnPetID, store.$burnPetSize)
+            .receive(on: RunLoop.main).sink { [weak self] _ in self?.sync() }.store(in: &subscriptions)
+        Timer.publish(every: 15, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in self?.rescan() }.store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in self?.reposition() }.store(in: &subscriptions)
+        rescan()
+        sync()
+    }
+
+    func rescan() {
+        guard !scanning else { return }
+        scanning = true
+        let previous = packs
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let packs = BurnPetPackLoader.scan(reusing: previous)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scanning = false
+                self.packs = packs
+                self.sync()
+            }
+        }
+    }
+
+    private func sync() {
+        let id = store.burnPetID
+        let pack = id.isEmpty
+            ? packs.first { $0.manifest.id == BurnPetPackLoader.preferredID } ?? packs.first
+            : packs.first { $0.manifest.id == id }
+        if motion.pack?.stamp != pack?.stamp || motion.pack?.manifest != pack?.manifest {
+            motion.pack = pack
+        }
+        let nextSize: CGFloat = switch store.burnPetSize {
+        case "sm": 88
+        case "lg": 144
+        default: 112
+        }
+        if nextSize != size {
+            size = nextSize
+            host.rootView = BurnPetPanelView(store: store, motion: motion, size: size)
+            mouse.spriteSize = size
+            panel.setContentSize(NSSize(width: max(180, size), height: size + BurnPetPanelView.hudHeight))
+            mouse.updateTrackingAreas()
+            reposition()
+        }
+        if store.burnPetEnabled {
+            if !panel.isVisible { reposition(); panel.orderFrontRegardless() }
+        } else if panel.isVisible {
+            panel.orderOut(nil)
+            motion.hovered = false
+            motion.grabbed = false
+            motion.direction = nil
+        }
+    }
+
+    private func clamped(_ origin: NSPoint, on screen: NSScreen) -> NSPoint {
+        let bounds = screen.visibleFrame
+        return NSPoint(x: min(max(origin.x, bounds.minX), max(bounds.minX, bounds.maxX - panel.frame.width)),
+                       y: min(max(origin.y, bounds.minY), max(bounds.minY, bounds.maxY - panel.frame.height)))
+    }
+
+    private func reposition() {
+        let saved = firstPosition ? UserDefaults.standard.string(forKey: Self.positionKey).map(NSPointFromString) : nil
+        let origin = saved ?? panel.frame.origin
+        let anchor = firstPosition && saved == nil ? NSEvent.mouseLocation : origin
+        let screen = NSScreen.screens.first { $0.frame.contains(anchor) } ?? panel.screen ?? NSScreen.main
+        guard let screen else { return }
+        let corner = NSPoint(x: screen.visibleFrame.maxX - panel.frame.width - 12, y: screen.visibleFrame.minY + 18)
+        panel.setFrameOrigin(clamped(firstPosition && saved == nil ? corner : origin, on: screen))
+        firstPosition = false
+    }
+
+    func beginDrag(at point: NSPoint) {
+        mouseStart = point
+        lastMouse = point
+        panelStart = panel.frame.origin
+        lastDrag = Date()
+        motion.velocity = 0
+    }
+
+    func drag(to point: NSPoint) {
+        let dx = point.x - mouseStart.x
+        let dy = point.y - mouseStart.y
+        guard motion.grabbed || hypot(dx, dy) >= 4 else { return }
+        let now = Date()
+        if !motion.grabbed {
+            motion.grabbed = true
+            motion.direction = .running
+            motion.movedAt = now
+        }
+        let step = point.x - lastMouse.x
+        motion.velocity = motion.velocity * 0.4 + step / max(0.008, now.timeIntervalSince(lastDrag)) * 0.6
+        if step != 0 { motion.direction = step < 0 ? .left : .right }
+        lastMouse = point
+        lastDrag = now
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? panel.screen {
+            panel.setFrameOrigin(clamped(NSPoint(x: panelStart.x + dx, y: panelStart.y + dy), on: screen))
+        }
+    }
+
+    func endDrag() {
+        if motion.grabbed {
+            UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: Self.positionKey)
+            motion.grabbed = false
+            motion.direction = nil
+            motion.movedAt = Date()
+            return
+        }
+        if let session = store.burnPetFocus {
+            onFocus(session)
+        } else if [.idle, .review].contains(store.burnPetState) {
+            motion.poke = motion.poke == .waving || store.burnPetState == .review ? .jumping : .waving
+            pokeTask?.cancel()
+            pokeTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1800))
+                if !Task.isCancelled { self?.motion.poke = nil }
+            }
+        }
+    }
+
+    func makeMenu() -> NSMenu {
+        func item(_ title: String, _ action: Selector, value: String = "", checked: Bool = false) -> NSMenuItem {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            entry.representedObject = value
+            entry.target = self
+            entry.state = checked ? .on : .off
+            return entry
+        }
+        let menu = NSMenu()
+        let packsEntry = NSMenuItem(title: store.t("menubar.pet_packs"), action: nil, keyEquivalent: "")
+        let packMenu = NSMenu()
+        let selected = store.burnPetID
+        packMenu.addItem(item(store.t("menubar.pet_auto"), #selector(selectPack(_:)), checked: selected.isEmpty))
+        for pack in packs {
+            packMenu.addItem(item(pack.manifest.displayName, #selector(selectPack(_:)),
+                                  value: pack.manifest.id, checked: selected == pack.manifest.id))
+        }
+        packMenu.addItem(item(store.t("menubar.pet_builtin"), #selector(selectPack(_:)),
+                              value: BurnPetPackLoader.builtinID, checked: selected == BurnPetPackLoader.builtinID))
+        packMenu.addItem(.separator())
+        packMenu.addItem(item(store.t("menubar.pet_rescan"), #selector(rescanMenu(_:))))
+        packMenu.addItem(item(store.t("menubar.pet_open_folder"), #selector(openFolder(_:))))
+        packsEntry.submenu = packMenu
+        menu.addItem(packsEntry)
+
+        let sizeEntry = NSMenuItem(title: store.t("menubar.pet_size"), action: nil, keyEquivalent: "")
+        let sizeMenu = NSMenu()
+        for (id, label) in [("sm", "88px"), ("md", "112px"), ("lg", "144px")] {
+            sizeMenu.addItem(item(label, #selector(selectSize(_:)), value: id,
+                                  checked: id == (store.burnPetSize)))
+        }
+        sizeEntry.submenu = sizeMenu
+        menu.addItem(sizeEntry)
+        let mode = store.t("menubar.pet_noir") + " / " + store.t("menubar.pet_sfw")
+        menu.addItem(item(mode, #selector(toggleSFW(_:)), checked: store.burnPetSFW))
+        menu.addItem(.separator())
+        menu.addItem(item(store.t("menubar.pet_hide"), #selector(hidePet(_:))))
+        return menu
+    }
+
+    @objc private func selectPack(_ item: NSMenuItem) {
+        store.updatePet(["op": "set_burn_pet", "pet_id": item.representedObject as? String ?? ""])
+    }
+    @objc private func selectSize(_ item: NSMenuItem) {
+        store.updatePet(["op": "set_burn_pet", "size": item.representedObject as? String ?? "md"])
+    }
+    @objc private func toggleSFW(_ item: NSMenuItem) {
+        store.updatePet(["op": "set_toggle", "key": "burn_pet_sfw", "value": !store.burnPetSFW])
+    }
+    @objc private func hidePet(_ item: NSMenuItem) { store.setBurnPetEnabled(false) }
+    @objc private func rescanMenu(_ item: NSMenuItem) { rescan() }
+    @objc private func openFolder(_ item: NSMenuItem) {
+        guard let folder = BurnPetPackLoader.roots.first else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+}
+
+struct BurnPetPreview: View {
+    let pack: BurnPetPack?
+    let store: RadarStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            desktop(dark: false)
+            desktop(dark: true)
+        }
+        .frame(width: 720, height: 440)
+    }
+
+    private func desktop(dark: Bool) -> some View {
+        let sky = dark ? Color(red: 0.10, green: 0.13, blue: 0.22) : Color(red: 0.94, green: 0.86, blue: 0.73)
+        let horizon = dark ? Color(red: 0.35, green: 0.22, blue: 0.27) : Color(red: 0.73, green: 0.84, blue: 0.78)
+        return ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [sky, horizon], startPoint: .topLeading, endPoint: .bottomTrailing)
+            Canvas { context, size in
+                for index in 0..<4 {
+                    let y = 110.0 + Double(index) * 25
+                    var ridge = Path()
+                    ridge.move(to: CGPoint(x: 0, y: y))
+                    ridge.addCurve(to: CGPoint(x: size.width, y: y + 8),
+                                   control1: CGPoint(x: size.width * 0.35, y: y - 84),
+                                   control2: CGPoint(x: size.width * 0.65, y: y + 99))
+                    ridge.addLine(to: CGPoint(x: size.width, y: size.height))
+                    ridge.addLine(to: CGPoint(x: 0, y: size.height))
+                    ridge.closeSubpath()
+                    context.fill(ridge, with: .color((dark ? Color.black : Color.white).opacity(0.10)))
+                }
+            }
+            Text(store.t(dark ? "menubar.pet_dark" : "menubar.pet_light"))
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .padding(16)
+            HStack(spacing: 0) {
+                sample(.idle, time: 0.39)
+                sample(.running, time: 0.42)
+                sample(.waiting, time: 0.61)
+            }
+            .frame(maxHeight: .infinity)
+            .padding(.top, 12)
+        }
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .foregroundStyle(dark ? Color.white : Color.black)
+    }
+
+    private func sample(_ state: BurnPetState, time: Double) -> some View {
+        VStack(spacing: 2) {
+            if state == .waiting {
+                BurnPetHUD(status: store.t("menubar.pet_waiting"), hint: store.t("menubar.pet_focus"))
+                    .frame(height: 35)
+            } else {
+                Color.clear.frame(height: 35)
+            }
+            BurnPetPicture(pack: pack, state: state, sfw: false, time: time, motionTime: 10)
+                .frame(width: 112, height: 112)
+            Text(store.t("menubar.pet_" + state.label))
+                .font(.system(size: 12, weight: .medium))
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
 @MainActor
 final class RadarBarDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
@@ -1124,6 +1925,7 @@ final class RadarBarDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private let store = RadarStore()
     private var pollTimer: Timer?
+    private var burnPet: BurnPetPanelController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -1163,10 +1965,13 @@ final class RadarBarDelegate: NSObject, NSApplicationDelegate {
         store.refresh()
         syncStatusLength()
 
+        burnPet = BurnPetPanelController(store: store) { [weak self] item in
+            self?.handleSelectSession(item, splitRight: false)
+        }
+
         pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.store.refresh()
-                self?.syncStatusLength()
+                self?.store.pollRadar { [weak self] in self?.syncStatusLength() }
             }
         }
     }
@@ -1249,6 +2054,34 @@ final class RadarBarDelegate: NSObject, NSApplicationDelegate {
 }
 
 let args = CommandLine.arguments
+if let idx = args.firstIndex(of: "--render-pet-preview") {
+    guard idx + 1 < args.count else {
+        fputs("Usage: --render-pet-preview <out.png> [lang] [pet_dir]\n", stderr)
+        exit(2)
+    }
+    do {
+        try MainActor.assumeIsolated {
+            let store = RadarStore()
+            store.lang = idx + 2 < args.count && SharedLocalizer.supported.contains(args[idx + 2]) ? args[idx + 2] : "en"
+            var pack: BurnPetPack?
+            if idx + 3 < args.count && !args[idx + 3].isEmpty {
+                pack = BurnPetPackLoader.load(URL(fileURLWithPath: args[idx + 3]))
+                guard pack != nil else { throw CocoaError(.fileReadCorruptFile) }
+            }
+            let renderer = ImageRenderer(content: BurnPetPreview(pack: pack, store: store))
+            renderer.scale = 2
+            guard let image = renderer.cgImage,
+                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try png.write(to: URL(fileURLWithPath: args[idx + 1]), options: .atomic)
+        }
+        exit(0)
+    } catch {
+        fputs("Burn pet preview failed: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+}
 if let idx = args.firstIndex(of: "--render-mock"), idx + 1 < args.count {
     let outPath = args[idx + 1]
     let mockLang = (idx + 2 < args.count) ? args[idx + 2] : "en"

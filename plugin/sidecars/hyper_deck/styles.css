@@ -2660,3 +2660,39 @@ button:focus-visible, input:focus-visible {
 .pet-actions, .share-receipt { margin-top: 8px; }
 .tx-preflight { overflow-wrap: anywhere; }
 .tx-preflight ul { padding-inline-start: 1.2rem; }
+
+.burn-pets {
+  padding-block: 4px 14px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.burn-pets h2 {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+#burn-pet-controls, .burn-pet-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#burn-pet-controls { gap: 8px 15px; }
+.burn-pet-group { min-width: 0; }
+.burn-pet-group span { font-size: 11px; }
+.burn-pet-group .win-btn {
+  min-height: 24px;
+  max-width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  overflow-wrap: anywhere;
+}
+
+.burn-pet-group .win-btn:hover { background: var(--hover); }
+.burn-pet-group .win-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--fg);
+}

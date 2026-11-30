@@ -142,6 +142,12 @@ pub struct HyperConfig {
     pub ui_language: String,
     #[serde(default)]
     pub burn_pet_enabled: bool,
+    #[serde(default)]
+    pub burn_pet_id: String,
+    #[serde(default)]
+    pub burn_pet_sfw: bool,
+    #[serde(default = "default_burn_pet_size")]
+    pub burn_pet_size: String,
     #[serde(default = "default_radar_glyph_style")]
     pub radar_glyph_style: String,
     #[serde(default = "default_fx_rates")]
@@ -154,6 +160,10 @@ pub struct HyperConfig {
     pub pricing_overrides: BTreeMap<String, ModelPriceRate>,
     #[serde(default)]
     pub session_naming: SessionNamingConfig,
+}
+
+fn default_burn_pet_size() -> String {
+    "md".to_string()
 }
 
 impl Default for HyperConfig {
@@ -182,6 +192,9 @@ impl Default for HyperConfig {
             display_currency: default_currency(),
             ui_language: default_ui_language(),
             burn_pet_enabled: false,
+            burn_pet_id: String::new(),
+            burn_pet_sfw: false,
+            burn_pet_size: default_burn_pet_size(),
             radar_glyph_style: default_radar_glyph_style(),
             fx_rates: default_fx_rates(),
             fx_updated_at_ms: None,
@@ -252,6 +265,23 @@ impl HyperConfig {
         }
     }
 
+    pub fn set_burn_pet(&mut self, pet_id: Option<&str>, size: Option<&str>) -> Result<()> {
+        let pet_id = pet_id.map(str::trim);
+        if pet_id.is_some_and(|id| !id.is_empty() && (id == "." || sanitize_id(id).is_none())) {
+            anyhow::bail!("invalid pet_id");
+        }
+        if size.is_some_and(|size| !matches!(size, "sm" | "md" | "lg")) {
+            anyhow::bail!("invalid burn pet size (expected sm, md, or lg)");
+        }
+        if let Some(id) = pet_id {
+            self.burn_pet_id = id.to_owned();
+        }
+        if let Some(size) = size {
+            self.burn_pet_size = size.to_owned();
+        }
+        Ok(())
+    }
+
     pub fn set_toggle(&mut self, key: &str, value: bool) -> Result<()> {
         match key {
             "prewarm_tier2" => self.prewarm_tier2 = value,
@@ -261,6 +291,7 @@ impl HyperConfig {
             "enable_watchdog_notify" => self.enable_watchdog_notify = value,
             "enable_radar_sound" => self.enable_radar_sound = value,
             "burn_pet_enabled" => self.burn_pet_enabled = value,
+            "burn_pet_sfw" => self.burn_pet_sfw = value,
             "enable_update_check" => self.enable_update_check = value,
             "enable_mcp_read" => self.enable_mcp_read = value,
             "enable_mcp_edit" => self.enable_mcp_edit = value,
@@ -521,6 +552,9 @@ mod tests {
         assert!(legacy.enable_mcp_check);
         assert!(legacy.enable_update_check);
         assert!(!legacy.burn_pet_enabled);
+        assert_eq!(legacy.burn_pet_id, "");
+        assert!(!legacy.burn_pet_sfw);
+        assert_eq!(legacy.burn_pet_size, "md");
 
         let mut toggled = legacy;
         toggled.set_toggle("enable_update_check", false).unwrap();
@@ -530,5 +564,24 @@ mod tests {
         toggled.set_toggle("session_naming", false).unwrap();
         assert!(!toggled.session_naming.enabled);
         assert!(!cfg.session_naming.enabled);
+    }
+    #[test]
+    fn burn_pet_preferences_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut cfg = HyperConfig::default();
+        cfg.set_toggle("burn_pet_sfw", true).unwrap();
+        cfg.set_burn_pet(Some(" ember "), Some("lg")).unwrap();
+        cfg.save_to(&path).unwrap();
+        for id in ["../ember", "nested/ember", r"nested\ember", "."] {
+            assert!(cfg.set_burn_pet(Some(id), Some("sm")).is_err());
+        }
+        assert!(cfg.set_burn_pet(Some("other"), Some("xl")).is_err());
+        assert_eq!(cfg.burn_pet_id, "ember");
+        assert_eq!(cfg.burn_pet_size, "lg");
+        let saved = HyperConfig::load_from(&path);
+        assert_eq!(saved.burn_pet_id, "ember");
+        assert_eq!(saved.burn_pet_size, "lg");
+        assert!(saved.burn_pet_sfw);
     }
 }
