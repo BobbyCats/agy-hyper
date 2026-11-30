@@ -7,7 +7,7 @@ description: Install, verify, configure, inspect usage/telemetry, rollback WAL f
 
 Use this guide when a user asks you to install, upgrade, verify, configure, troubleshoot, or uninstall **AGY Hyper** (`BobbyCats/agy-hyper`).
 
-> **Architecture & Safety Guarantees (`v0.6.0`)**:
+> **Architecture & Safety Guarantees (`v0.6.1`)**:
 > - Uses **100% official Antigravity plugin protocols** (MCP, MCP Apps `SEP-1865`, Hooks, Rules, `SIDECAR_UI_ENTRYPOINT_AUX_PANE`), plus an optional native SwiftUI macOS MenuBar companion (`AGYHyperBar`). Does **not** inject into Electron DOM, open CDP debugging ports, or modify `~/.gemini/config/config.json`.
 > - Single ~10MB static Rust binary (`agy-hyper`); zero Rust/Python/`ripgrep`/`git` runtime dependencies required for release installs.
 > - Zero telemetry uploads and zero synchronous hook network calls. `Release Update Radar` uses rate-limit-free GitHub `Location` redirects (`enable_update_check`, or disable with `AGY_HYPER_NO_UPDATE_CHECK=1`) and **never** auto-installs binaries without explicit `agy-hyper update` / **Update Now** (`SHA256SUMS` verified).
@@ -69,7 +69,7 @@ Confirm:
 # Release update radar & SHA-256 verified 1-click upgrade
 agy-hyper update --check
 agy-hyper update
-agy-hyper update --dismiss 0.6.0
+agy-hyper update --dismiss 0.6.1
 
 # Daemon & macOS 120Hz MenuBar radar lifecycle
 agy-hyper daemon status
@@ -104,9 +104,10 @@ agy-hyper config toggle enable_update_check true
 agy-hyper config currency USD|CNY|JPY|EUR|GBP|HKD|SGD|KRW
 agy-hyper config fx CNY 7.25
 
-# WAL undo ledger, inline Unified Diff & atomic rollback
+# WAL undo ledger, inline Unified Diff, read-only drift pre-flight & atomic rollback
 agy-hyper tx list
 agy-hyper tx diff <tx_id>
+agy-hyper tx rollback <tx_id> --preflight
 agy-hyper tx rollback <tx_id>
 
 # Waterfall latency benchmark, empirical per-model cache TTL radar & standalone cockpit
@@ -144,7 +145,9 @@ $env:AGY_HYPER_UNINSTALL = "1"; $env:AGY_HYPER_PURGE = "1"; irm https://raw.gith
 After modifying Rust or Sidecar sources:
 ```bash
 cargo test --workspace --all-targets
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+node scripts/check_ui_guardrails.mjs
+node plugin/mcp_apps/verify-apps.mjs
 node --check plugin/sidecars/hyper_deck/main.mjs \
   plugin/sidecars/hyper_deck/app.js \
   plugin/sidecars/hyper_deck/modules/api.js \

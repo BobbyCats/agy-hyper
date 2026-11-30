@@ -164,7 +164,7 @@ fn fallback_ui_html(title: &str, resource_uri: &str) -> String {
         jsonrpc: '2.0',
         id: 1,
         method: 'ui/initialize',
-        params: {{ appInfo: {{ name: 'agy-hyper-fallback', version: '0.6.0' }}, capabilities: {{}} }}
+        params: {{ appInfo: {{ name: 'agy-hyper-fallback', version: '0.6.1' }}, capabilities: {{}} }}
       }}, '*');
       window.parent.postMessage({{
         jsonrpc: '2.0',

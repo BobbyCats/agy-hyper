@@ -1,6 +1,6 @@
 {
   "name": "agy-hyper-mcp-apps",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "description": "Self-contained SEP-1865 MCP Apps UI bundle for AGY Hyper (tx-diff & cockpit)",
