@@ -11,7 +11,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { burnPetRequests, petPreferences, scanPetPacks } from './burn-pets.mjs';
+import { burnPetRequests, petPreferences, resolvePetAtlas, scanPetPacks } from './burn-pets.mjs';
 import { createLiveQuota } from './live-quota.mjs';
 import { MAX_PNG_BYTES, revealShareFile, saveShareFile, shareLanguage } from './share-files.mjs';
 
@@ -841,6 +841,16 @@ async function getSessions(params = {}) {
   return await runCliJson(args);
 }
 
+function petAtlasResponse(id) {
+  const atlas = resolvePetAtlas(id);
+  if (atlas) {
+    try {
+      return { status: 200, body: readFileSync(atlas.path), contentType: atlas.contentType };
+    } catch { /* The pack may have been removed during lookup. */ }
+  }
+  return { status: 404, body: 'Pet atlas unavailable', contentType: 'text/plain; charset=utf-8' };
+}
+
 function getPets() {
   let config = {};
   try {
@@ -1242,6 +1252,10 @@ async function startSidecarNative() {
   }, 'GET');
 
   app.api('/api/pets', getPets, 'GET');
+  app.api('/api/pet-atlas', (data) => {
+    const { body, status, contentType } = petAtlasResponse(data?.id);
+    return new Response(body, { status, contentType, headers: NO_CACHE_HEADERS });
+  }, 'GET');
   app.api('/api/burn-pet', setBurnPet, 'POST');
 
   app.api('/api/radar', async (data) => {
@@ -1485,6 +1499,11 @@ function startStandaloneHttp() {
       }
       if (pathname === '/api/pets' && req.method === 'GET') {
         return sendJson(200, getPets());
+      }
+      if (pathname === '/api/pet-atlas' && req.method === 'GET') {
+        const { status, body, contentType } = petAtlasResponse(url.searchParams.get('id'));
+        res.writeHead(status, { 'Content-Type': contentType, ...NO_CACHE_HEADERS });
+        return res.end(body);
       }
       if (pathname === '/api/burn-pet' && req.method === 'POST') {
         if (req.headers['sec-fetch-site'] === 'cross-site' ||

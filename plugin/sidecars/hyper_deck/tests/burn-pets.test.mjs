@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanPetPacks, petPreferences, burnPetRequests } from '../burn-pets.mjs';
+import { resolvePetAtlas, scanPetPacks, petPreferences, burnPetRequests } from '../burn-pets.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAJCAYAAAAPU20uAAAAFklEQVR4nGPkZ2D4z4AHMOGTZBg5CgBA3AEgwt+/GgAAAABJRU5ErkJggg==', 'base64');
 
@@ -30,9 +30,22 @@ test('pack scan is deterministic, honors root precedence and confines manifests 
   const redirected = writePack(agy, 'Redirected', 'redirected');
   rmSync(join(redirected, 'pet.json'));
   symlinkSync(join(primary, 'pet.json'), join(redirected, 'pet.json'));
+  const webp = writePack(agy, 'WebP', 'webp', 'atlas.webp');
+  const webpImage = Buffer.from('UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoIAAkAAgA0JaACdLoB+AADsAD+8Oj3/yC5YXXI1/8gP+QH/ID/+PIAAAA=', 'base64');
+  writeFileSync(join(webp, 'atlas.webp'), webpImage);
+  const links = join(temp, 'links');
+  mkdirSync(links);
+  symlinkSync(primary, join(links, 'Symlinked pack'));
+  assert.equal(resolvePetAtlas('ember', [links]), null);
+  const roots = [agy, codex];
+  assert.deepEqual(resolvePetAtlas('ember', roots), { path: realpathSync(join(primary, 'atlas.png')), contentType: 'image/png' });
+  assert.equal(resolvePetAtlas('webp', roots)?.contentType, 'image/webp');
+  for (const id of ['builtin:ember', '..', '../ember', 'a/b', 'a\\b', 'a\0b', 'bad', 'escaped', 'redirected', 'missing']) {
+    assert.equal(resolvePetAtlas(id, roots), null, id);
+  }
   const packs = scanPetPacks([agy, codex]);
   assert.deepEqual(packs.map(({ id, displayName }) => [id, displayName]),
-    [['bobbycat-burn', 'Preferred'], ['ember', 'Local Ember']]);
+    [['bobbycat-burn', 'Preferred'], ['ember', 'Local Ember'], ['webp', 'WebP']]);
   assert.equal(petPreferences({}, packs).active_id, 'bobbycat-burn');
   assert.equal(petPreferences({ burn_pet_id: 'builtin:ember' }, packs).active_id, 'builtin:ember');
 });

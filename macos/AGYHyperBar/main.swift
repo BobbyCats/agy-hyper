@@ -39,7 +39,7 @@ struct QuotaAlertItem: Decodable, Identifiable, Equatable {
 
     var isAbnormal: Bool {
         let s = severity.lowercased()
-        return s == "critical" || s == "warning"
+        return s == "critical" || s == "error" || s == "warning"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -409,21 +409,16 @@ final class RadarStore: ObservableObject {
 
     var burnPetState: BurnPetState {
         if (payload?.waiting_count ?? 0) > 0 { return .waiting }
-        if (payload?.stalled_count ?? 0) > 0 || !abnormalAlerts.isEmpty { return .failed }
+        if (payload?.stalled_count ?? 0) > 0 || abnormalAlerts.contains(where: { $0.severity == "critical" || $0.severity == "error" }) { return .failed }
         let running = payload?.running_count ?? 0
-        if running >= 2 || orchestratorActive { return .running }
+        if running >= 2 { return .running }
         if (payload?.unread_count ?? 0) > 0 { return .jumping }
         return running == 1 ? .review : .idle
     }
 
     var burnPetFocus: RadarSessionItem? {
-        let wanted: String
-        switch burnPetState {
-        case .waiting: wanted = "waiting"
-        case .jumping: wanted = "unread"
-        default: return nil
-        }
-        return payload?.attention_items.first(where: { $0.live_state == wanted })
+        let items = payload?.attention_items ?? []
+        return items.first { $0.live_state == "waiting" } ?? items.first { $0.live_state == "unread" }
     }
 
     var burnPetHint: String? {
@@ -1507,7 +1502,7 @@ private enum EmberArt {
     }
 }
 
-struct BurnPetPicture: View {
+struct BurnPetPicture: View, Equatable {
     let pack: BurnPetPack?
     let state: BurnPetState
     let sfw: Bool
@@ -1516,9 +1511,14 @@ struct BurnPetPicture: View {
     var grabbed = false
     var velocity: Double = 0
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.pack?.stamp == rhs.pack?.stamp && lhs.state == rhs.state && lhs.sfw == rhs.sfw
+            && lhs.time == rhs.time && lhs.motionTime == rhs.motionTime && lhs.grabbed == rhs.grabbed
+            && lhs.velocity == rhs.velocity
+    }
+
     var body: some View {
-        let impulse = exp(-8 * motionTime) * cos(18 * motionTime) * (grabbed ? 0.14 : -0.13)
-        let stretch = (grabbed ? 0.065 : 0) + impulse
+        let stretch = grabbed ? -0.065 : 0.13 * exp(-8 * motionTime) * cos(18 * motionTime)
         ZStack {
             Canvas { c, size in
                 var drawing = c
@@ -1540,7 +1540,7 @@ struct BurnPetPicture: View {
             }
             .scaleEffect(x: 1 + stretch, y: 1 - stretch)
             .rotationEffect(.degrees(max(-11, min(11, velocity / 48)) * (grabbed ? 1 : exp(-8 * motionTime))))
-            .offset(y: sin(time * 3.3) * 1.8)
+            .offset(y: sin(time * 3.3) * 1.8 - (grabbed ? 0 : 12 * exp(-6 * motionTime) * max(0, sin(17 * motionTime))))
         }
         .allowsHitTesting(false)
     }
@@ -1573,30 +1573,154 @@ final class BurnPetMotion: ObservableObject {
     @Published var velocity = 0.0
     @Published var movedAt = Date.distantPast
     @Published var poke: BurnPetState?
+    @Published var pokeBannerUntil = Date.distantPast
+    @Published var demoState: BurnPetState?
+    @Published var bouncing = false
+    var hudSize = CGSize.zero
+    var hudVisible: Bool { !grabbed && (hovered || pokeBannerUntil > Date()) }
+
+}
+
+// 静息图集只在帧索引变化时更新图层，避免按节拍重建 SwiftUI 图像树。
+struct BurnPetIdleSprite: NSViewRepresentable {
+    let pack: BurnPetPack?
+    let sfw: Bool
+    let start: Date
+
+    func makeNSView(context: Context) -> SpriteView {
+        SpriteView()
+    }
+
+    func updateNSView(_ view: SpriteView, context: Context) {
+        view.configure(pack: pack, sfw: sfw, start: start)
+    }
+
+    static func dismantleNSView(_ view: SpriteView, coordinator: ()) {
+        view.stop()
+    }
+
+    final class SpriteView: NSView {
+        private static var emberFrames: [Bool: [CGImage]] = [:]
+        private let spriteLayer = CALayer()
+        private var timer: Timer?
+        private var frames: [CGImage] = []
+        private var stamp: BurnPetPack.AtlasStamp?
+        private var sfw = false
+        private var start = Date()
+        private var frameIndex: Int?
+
+        func configure(pack: BurnPetPack?, sfw: Bool, start: Date) {
+            self.start = start
+            if frames.isEmpty || stamp != pack?.stamp || (pack == nil && self.sfw != sfw) {
+                stamp = pack?.stamp
+                self.sfw = sfw
+                frames = pack?.rows[BurnPetState.idle.rawValue] ?? Self.makeEmberFrames(sfw: sfw)
+                frameIndex = nil
+                if spriteLayer.superlayer == nil {
+                    wantsLayer = true
+                    spriteLayer.contentsGravity = .resizeAspect
+                    layer?.addSublayer(spriteLayer)
+                }
+                spriteLayer.frame = bounds
+                showFrame()
+            }
+            guard timer == nil else { return }
+            let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.showFrame()
+                }
+            }
+            timer.tolerance = 0.005
+            self.timer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            spriteLayer.frame = bounds
+            CATransaction.commit()
+        }
+
+        private static func makeEmberFrames(sfw: Bool) -> [CGImage] {
+            if let frames = emberFrames[sfw] { return frames }
+            var time = 0.0
+            let frames = BurnPetState.idle.beats.compactMap { beat in
+                let renderer = ImageRenderer(content: BurnPetPicture(pack: nil, state: .idle, sfw: sfw,
+                    time: time, motionTime: 10).frame(width: 144, height: 144))
+                renderer.scale = 2
+                time += Double(beat) / 1000
+                return renderer.cgImage
+            }
+            emberFrames[sfw] = frames
+            return frames
+        }
+
+        private func showFrame() {
+            let index = BurnPetState.idle.frame(at: Date().timeIntervalSince(start))
+            guard index != frameIndex, frames.indices.contains(index) else { return }
+            frameIndex = index
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            spriteLayer.contents = frames[index]
+            CATransaction.commit()
+        }
+
+        func stop() {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
 }
 
 struct BurnPetPanelView: View {
     @ObservedObject var store: RadarStore
     @ObservedObject var motion: BurnPetMotion
-    @State private var stateStart = Date()
+    @State private var continuousStart = Date()
+    @State private var burstStart = Date()
     let size: CGFloat
     static let hudHeight: CGFloat = 38
 
     var body: some View {
-        let state = motion.direction ?? motion.poke ?? store.burnPetState
-        TimelineView(.animation(minimumInterval: 1.0 / 120.0)) { tick in
-            BurnPetPicture(pack: motion.pack, state: state, sfw: store.burnPetSFW,
-                           time: max(0, tick.date.timeIntervalSince(stateStart)),
-                           motionTime: max(0, tick.date.timeIntervalSince(motion.movedAt)),
-                           grabbed: motion.grabbed, velocity: motion.velocity)
-                .frame(width: size, height: size)
+        let state = motion.direction ?? motion.poke ?? motion.demoState ?? store.burnPetState
+        let fast = motion.grabbed || motion.bouncing || [.running, .jumping, .left, .right].contains(state)
+        let start = (motion.poke != nil || motion.demoState != nil || [.waving, .jumping].contains(state))
+            ? burstStart : continuousStart
+        Group {
+            if store.burnPetEnabled && state == .idle && !fast && motion.demoState == nil {
+                BurnPetIdleSprite(pack: motion.pack, sfw: store.burnPetSFW, start: continuousStart)
+                    .allowsHitTesting(false)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / (fast ? 60 : 20), paused: !store.burnPetEnabled)) { tick in
+                    let elapsed = max(0, tick.date.timeIntervalSince(start))
+                    BurnPetPicture(pack: motion.pack, state: state, sfw: store.burnPetSFW,
+                                   time: elapsed,
+                                   motionTime: motion.bouncing ? max(0, tick.date.timeIntervalSince(motion.movedAt)) : 10,
+                                   grabbed: motion.grabbed, velocity: motion.velocity)
+                        .equatable()
+                }
+            }
         }
-        .onChange(of: state) { _, _ in stateStart = Date() }
+        .frame(width: size, height: size)
+        .onChange(of: state) { _, next in
+            if [.waving, .jumping].contains(next) { burstStart = Date() }
+        }
+        .onChange(of: motion.pokeBannerUntil) { _, _ in burstStart = Date() }
+        .onChange(of: motion.demoState) { _, _ in burstStart = Date() }
         .padding(.top, Self.hudHeight)
         .frame(width: max(180, size))
         .overlay(alignment: .top) {
-            if motion.hovered && !motion.grabbed {
+            if motion.hudVisible {
                 BurnPetHUD(status: store.t("menubar.pet_" + state.label), hint: store.burnPetHint)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear
+                                .onAppear { motion.hudSize = geometry.size }
+                                .onChange(of: geometry.size) { _, value in motion.hudSize = value }
+                        }
+                    }
             }
         }
     }
@@ -1606,6 +1730,7 @@ struct BurnPetPanelView: View {
 final class BurnPetMouseView: NSView {
     weak var controller: BurnPetPanelController?
     private var hoverArea: NSTrackingArea?
+    private var hoverExit: Task<Void, Never>?
     var spriteSize: CGFloat = 112
 
     private var spriteBounds: NSRect {
@@ -1613,24 +1738,54 @@ final class BurnPetMouseView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        spriteBounds.contains(convert(point, from: superview)) ? self : nil
+        let local = convert(point, from: superview)
+        return containsPet(local) ? self : nil
+    }
+
+    private func containsPet(_ point: NSPoint) -> Bool {
+        if spriteBounds.contains(point) { return true }
+        guard let motion = controller?.motion, motion.hudVisible else { return false }
+        let hud = NSRect(x: bounds.midX - motion.hudSize.width / 2, y: bounds.maxY - motion.hudSize.height,
+                         width: motion.hudSize.width, height: motion.hudSize.height)
+        return bounds.contains(point) && NSBezierPath(roundedRect: hud, xRadius: hud.height / 2,
+                                                     yRadius: hud.height / 2).contains(point)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: spriteBounds, options: [.activeAlways, .mouseEnteredAndExited],
+        let area = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { controller?.motion.hovered = true }
-    override func mouseExited(with event: NSEvent) { controller?.motion.hovered = false }
+    override func mouseEntered(with event: NSEvent) {
+        mouseMoved(with: event)
+    }
+    override func mouseMoved(with event: NSEvent) {
+        if containsPet(convert(event.locationInWindow, from: nil)) {
+            hoverExit?.cancel()
+            hoverExit = nil
+            controller?.beginHover()
+        } else {
+            scheduleHoverExit()
+        }
+    }
+    override func mouseExited(with event: NSEvent) { scheduleHoverExit() }
+    private func scheduleHoverExit() {
+        guard hoverExit == nil, controller?.motion.hovered == true else { return }
+        hoverExit = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            self?.hoverExit = nil
+            self?.controller?.motion.hovered = false
+        }
+    }
     override func mouseDown(with event: NSEvent) { controller?.beginDrag(at: NSEvent.mouseLocation) }
     override func mouseDragged(with event: NSEvent) { controller?.drag(to: NSEvent.mouseLocation) }
-    override func mouseUp(with event: NSEvent) { controller?.endDrag() }
+    override func mouseUp(with event: NSEvent) { controller?.endDrag(clickCount: event.clickCount) }
     override func rightMouseDown(with event: NSEvent) {
         if let menu = controller?.makeMenu() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
     }
@@ -1640,6 +1795,7 @@ final class BurnPetMouseView: NSView {
 final class BurnPetPanelController: NSObject {
     let motion = BurnPetMotion()
     private let store: RadarStore
+    private let onOpenDeck: () -> Void
     private let onFocus: (RadarSessionItem) -> Void
     private let panel: NSPanel
     private let host: NSHostingView<BurnPetPanelView>
@@ -1654,10 +1810,25 @@ final class BurnPetPanelController: NSObject {
     private var lastMouse = NSPoint.zero
     private var lastDrag = Date.distantPast
     private var pokeTask: Task<Void, Never>?
+    private var bounceTask: Task<Void, Never>?
+    private var patrolTimer: Timer?
+    private var patrolling = false
+    private var mouseHeld = false
+    private var focusTask: Task<Void, Never>?
+    private var dragDeltaX = 0.0
+    private var lastFlip = Date.distantPast
+    private var reactionIndex = 0
+    private static let patrolKey = "BurnPetPatrolEnabled"
+    private var patrolEnabled: Bool { UserDefaults.standard.object(forKey: Self.patrolKey) as? Bool ?? true }
+    private var canPatrol: Bool {
+        store.burnPetEnabled && patrolEnabled && store.burnPetState == .idle
+            && !mouseHeld && !motion.hovered && !motion.grabbed && motion.poke == nil && motion.demoState == nil
+    }
     private static let positionKey = "BurnPetPanelOrigin"
 
-    init(store: RadarStore, onFocus: @escaping (RadarSessionItem) -> Void) {
+    init(store: RadarStore, onOpenDeck: @escaping () -> Void, onFocus: @escaping (RadarSessionItem) -> Void) {
         self.store = store
+        self.onOpenDeck = onOpenDeck
         self.onFocus = onFocus
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         host = NSHostingView(rootView: BurnPetPanelView(store: store, motion: motion, size: 112))
@@ -1668,6 +1839,7 @@ final class BurnPetPanelController: NSObject {
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
+        panel.acceptsMouseMovedEvents = true
         let content = NSView()
         panel.contentView = content
         mouse.controller = self
@@ -1681,9 +1853,15 @@ final class BurnPetPanelController: NSObject {
         Timer.publish(every: 15, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.rescan() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in self?.reposition() }.store(in: &subscriptions)
+            .sink { [weak self] _ in self?.stopPatrol(); self?.reposition() }.store(in: &subscriptions)
+        store.objectWillChange.receive(on: RunLoop.main)
+            .sink { [weak self] in
+                guard let self, !self.canPatrol else { return }
+                self.stopPatrol()
+            }.store(in: &subscriptions)
         rescan()
         sync()
+        schedulePatrol()
     }
 
     func rescan() {
@@ -1725,6 +1903,9 @@ final class BurnPetPanelController: NSObject {
         if store.burnPetEnabled {
             if !panel.isVisible { reposition(); panel.orderFrontRegardless() }
         } else if panel.isVisible {
+            stopPatrol()
+            mouseHeld = false
+            focusTask?.cancel()
             panel.orderOut(nil)
             motion.hovered = false
             motion.grabbed = false
@@ -1749,7 +1930,70 @@ final class BurnPetPanelController: NSObject {
         firstPosition = false
     }
 
+    func beginHover() {
+        stopPatrol()
+        if !motion.hovered { motion.hovered = true }
+    }
+
+    private func savePosition() {
+        UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: Self.positionKey)
+    }
+
+    private func stopPatrol() {
+        guard patrolling else { return }
+        patrolTimer?.invalidate()
+        patrolling = false
+        motion.direction = nil
+        savePosition()
+        schedulePatrol()
+    }
+
+    private func schedulePatrol() {
+        patrolTimer?.invalidate()
+        let timer = Timer(timeInterval: Double.random(in: 20...35), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.startPatrol() }
+        }
+        timer.tolerance = 1
+        patrolTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func startPatrol() {
+        guard canPatrol, let screen = panel.screen else { schedulePatrol(); return }
+        let origin = panel.frame.origin
+        let distance = CGFloat.random(in: 80...220)
+        let sign: CGFloat = Bool.random() ? 1 : -1
+        let first = clamped(NSPoint(x: origin.x + sign * distance, y: origin.y), on: screen)
+        let second = clamped(NSPoint(x: origin.x - sign * distance, y: origin.y), on: screen)
+        let target = abs(first.x - origin.x) >= 80 ? first : second
+        guard abs(target.x - origin.x) >= 1 else { schedulePatrol(); return }
+        let started = ProcessInfo.processInfo.systemUptime
+        let duration = abs(target.x - origin.x) / 40
+        let visibleFrame = screen.visibleFrame
+        patrolling = true
+        motion.direction = target.x < origin.x ? .left : .right
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                guard self.canPatrol, self.panel.screen?.visibleFrame == visibleFrame else { self.stopPatrol(); return }
+                let progress = min(1, (ProcessInfo.processInfo.systemUptime - started) / duration)
+                let eased: CGFloat
+                if progress < 0.1 { eased = 5 * progress * progress / 0.9 }
+                else if progress > 0.9 { eased = 1 - 5 * pow(1 - progress, 2) / 0.9 }
+                else { eased = (progress - 0.05) / 0.9 }
+                self.panel.setFrameOrigin(NSPoint(x: origin.x + (target.x - origin.x) * eased, y: origin.y))
+                if progress >= 1 { self.stopPatrol() }
+            }
+        }
+        patrolTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     func beginDrag(at point: NSPoint) {
+        stopPatrol()
+        mouseHeld = true
+        dragDeltaX = 0
+        lastFlip = .distantPast
         mouseStart = point
         lastMouse = point
         panelStart = panel.frame.origin
@@ -1769,7 +2013,17 @@ final class BurnPetPanelController: NSObject {
         }
         let step = point.x - lastMouse.x
         motion.velocity = motion.velocity * 0.4 + step / max(0.008, now.timeIntervalSince(lastDrag)) * 0.6
-        if step != 0 { motion.direction = step < 0 ? .left : .right }
+        dragDeltaX += step
+        if abs(dragDeltaX) >= 3.5 {
+            let direction: BurnPetState = dragDeltaX < 0 ? .left : .right
+            if direction == motion.direction {
+                dragDeltaX = 0
+            } else if now.timeIntervalSince(lastFlip) >= 0.16 {
+                motion.direction = direction
+                lastFlip = now
+                dragDeltaX = 0
+            }
+        }
         lastMouse = point
         lastDrag = now
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? panel.screen {
@@ -1777,23 +2031,55 @@ final class BurnPetPanelController: NSObject {
         }
     }
 
-    func endDrag() {
+    private func bounce() {
+        motion.movedAt = Date()
+        motion.bouncing = true
+        bounceTask?.cancel()
+        bounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { self?.motion.bouncing = false }
+        }
+    }
+
+    private func play(_ state: BurnPetState, demo: Bool = false) {
+        stopPatrol()
+        bounce()
+        let duration = demo ? 3.5 : 2.2
+        motion.poke = demo ? nil : state
+        motion.demoState = demo ? state : nil
+        motion.pokeBannerUntil = Date().addingTimeInterval(duration)
+        pokeTask?.cancel()
+        pokeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else { return }
+            self?.motion.poke = nil
+            self?.motion.demoState = nil
+            self?.motion.pokeBannerUntil = .distantPast
+        }
+    }
+
+    func endDrag(clickCount: Int) {
+        mouseHeld = false
         if motion.grabbed {
-            UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: Self.positionKey)
+            savePosition()
             motion.grabbed = false
             motion.direction = nil
-            motion.movedAt = Date()
-            return
-        }
-        if let session = store.burnPetFocus {
-            onFocus(session)
-        } else if [.idle, .review].contains(store.burnPetState) {
-            motion.poke = motion.poke == .waving || store.burnPetState == .review ? .jumping : .waving
-            pokeTask?.cancel()
-            pokeTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(1800))
-                if !Task.isCancelled { self?.motion.poke = nil }
+            bounce()
+        } else if clickCount == 2 {
+            focusTask?.cancel()
+            play(.jumping)
+            onOpenDeck()
+        } else if let session = store.burnPetFocus {
+            play(.jumping)
+            focusTask?.cancel()
+            focusTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+                if !Task.isCancelled { self?.onFocus(session) }
             }
+        } else {
+            let reactions: [BurnPetState] = [.waving, .jumping, .review]
+            play(reactions[reactionIndex])
+            reactionIndex = (reactionIndex + 1) % reactions.count
         }
     }
 
@@ -1830,8 +2116,18 @@ final class BurnPetPanelController: NSObject {
         }
         sizeEntry.submenu = sizeMenu
         menu.addItem(sizeEntry)
-        let mode = store.t("menubar.pet_noir") + " / " + store.t("menubar.pet_sfw")
-        menu.addItem(item(mode, #selector(toggleSFW(_:)), checked: store.burnPetSFW))
+        menu.addItem(item(store.t("menubar.pet_noir"), #selector(selectStyle(_:)), value: "noir", checked: !store.burnPetSFW))
+        menu.addItem(item(store.t("menubar.pet_sfw"), #selector(selectStyle(_:)), value: "sfw", checked: store.burnPetSFW))
+        menu.addItem(item(store.t("menubar.pet_patrol"), #selector(togglePatrol(_:)), checked: patrolEnabled))
+        let demo = NSMenuItem(title: store.t("menubar.pet_demo"), action: nil, keyEquivalent: "")
+        let actions = NSMenu()
+        for state in BurnPetState.allCases {
+            let label = state == .left ? "left" : state == .right ? "right" : state.label
+            actions.addItem(item(store.t("menubar.pet_" + label), #selector(playDemo(_:)), value: String(state.rawValue)))
+        }
+        demo.submenu = actions
+        menu.addItem(demo)
+        menu.addItem(item(store.t("menubar.pet_open_deck"), #selector(openDeckMenu(_:))))
         menu.addItem(.separator())
         menu.addItem(item(store.t("menubar.pet_hide"), #selector(hidePet(_:))))
         return menu
@@ -1843,9 +2139,19 @@ final class BurnPetPanelController: NSObject {
     @objc private func selectSize(_ item: NSMenuItem) {
         store.updatePet(["op": "set_burn_pet", "size": item.representedObject as? String ?? "md"])
     }
-    @objc private func toggleSFW(_ item: NSMenuItem) {
-        store.updatePet(["op": "set_toggle", "key": "burn_pet_sfw", "value": !store.burnPetSFW])
+    @objc private func selectStyle(_ item: NSMenuItem) {
+        store.updatePet(["op": "set_toggle", "key": "burn_pet_sfw", "value": (item.representedObject as? String) == "sfw"])
     }
+    @objc private func togglePatrol(_ item: NSMenuItem) {
+        UserDefaults.standard.set(!patrolEnabled, forKey: Self.patrolKey)
+        if !patrolEnabled { stopPatrol() }
+    }
+    @objc private func playDemo(_ item: NSMenuItem) {
+        guard let raw = Int(item.representedObject as? String ?? ""),
+              let state = BurnPetState(rawValue: raw) else { return }
+        play(state, demo: true)
+    }
+    @objc private func openDeckMenu(_ item: NSMenuItem) { onOpenDeck() }
     @objc private func hidePet(_ item: NSMenuItem) { store.setBurnPetEnabled(false) }
     @objc private func rescanMenu(_ item: NSMenuItem) { rescan() }
     @objc private func openFolder(_ item: NSMenuItem) {
@@ -1965,7 +2271,13 @@ final class RadarBarDelegate: NSObject, NSApplicationDelegate {
         store.refresh()
         syncStatusLength()
 
-        burnPet = BurnPetPanelController(store: store) { [weak self] item in
+        burnPet = BurnPetPanelController(store: store, onOpenDeck: { [weak self] in
+            if let url = URL(string: "sidecar://agy-hyper/hyper_deck/"),
+               NSWorkspace.shared.urlForApplication(toOpen: url) != nil,
+               NSWorkspace.shared.open(url) { return }
+            guard let self, !self.popover.isShown else { return }
+            self.togglePopover(nil)
+        }) { [weak self] item in
             self?.handleSelectSession(item, splitRight: false)
         }
 

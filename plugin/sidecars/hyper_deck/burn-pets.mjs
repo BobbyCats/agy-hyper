@@ -39,10 +39,12 @@ function atlasDimensions(path, extension) {
   }
 }
 
-export function scanPetPacks(roots = [
+const defaultRoots = [
   join(homedir(), '.gemini/antigravity/agy-hyper/pets'),
   join(homedir(), '.codex/pets'),
-]) {
+];
+
+function scanAtlases(roots, requestedID) {
   const packs = new Map();
   for (const root of roots) {
     let entries;
@@ -58,20 +60,33 @@ export function scanPetPacks(roots = [
         const manifest = realpathSync(join(pack, 'pet.json'));
         if (dirname(pack) !== base || !inside(pack, manifest) || !statSync(manifest).isFile()) continue;
         const { id, displayName, description, spritesheetPath } = JSON.parse(readFileSync(manifest, 'utf8'));
-        if (typeof id !== 'string' || !id || id.trim() !== id || !validId(id) || id === BUILTIN || packs.has(id)) continue;
+        if (typeof id !== 'string' || !id || id.trim() !== id || !validId(id) || id === BUILTIN || (requestedID && id !== requestedID) || packs.has(id)) continue;
         if (typeof displayName !== 'string' || !displayName.trim() || typeof description !== 'string') continue;
         if (typeof spritesheetPath !== 'string' || !spritesheetPath || isAbsolute(spritesheetPath)
           || /[\\\0]/.test(spritesheetPath) || spritesheetPath.split('/').includes('..')
           || !['.png', '.webp'].includes(extname(spritesheetPath).toLowerCase())) continue;
         const atlas = realpathSync(join(pack, spritesheetPath));
         if (!inside(pack, atlas) || !statSync(atlas).isFile()) continue;
-        const [width, height] = atlasDimensions(atlas, extname(spritesheetPath).toLowerCase());
+        const extension = extname(spritesheetPath).toLowerCase();
+        const [width, height] = atlasDimensions(atlas, extension);
         if (!width || !height || width % 8 !== 0 || height % 9 !== 0) continue;
-        packs.set(id, { id, displayName, description });
+        const metadata = { id, displayName, description };
+        const contentType = extension === '.png' ? 'image/png' : 'image/webp';
+        if (requestedID) return { path: atlas, contentType };
+        packs.set(id, metadata);
       } catch { /* A pack may be incomplete while it is being installed. */ }
     }
   }
-  return [...packs.values()].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+  return requestedID ? null : [...packs.values()].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+}
+
+export function scanPetPacks(roots = defaultRoots) {
+  return scanAtlases(roots);
+}
+
+export function resolvePetAtlas(id, roots = defaultRoots) {
+  if (typeof id !== 'string' || !id || id.trim() !== id || id === BUILTIN || !validId(id)) return null;
+  return scanAtlases(roots, id);
 }
 
 export function petPreferences(config, packs) {

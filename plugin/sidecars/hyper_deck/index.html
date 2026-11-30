@@ -94,6 +94,7 @@
     <div id="live-controls" class="live-controls">
       <button type="button" class="btn-ghost btn-xs" data-live-view="dashboard" data-i18n="deck.dashboard">Live dashboard</button>
       <button type="button" class="btn-ghost btn-xs" data-live-view="sessions" data-i18n="deck.sessions">All sessions</button>
+      <button id="btn-open-burn" type="button" class="btn-ghost btn-xs" data-i18n="deck.quota_link">Quota &amp; Runway →</button>
     </div>
     <main id="view-live" class="stack">
     <!-- Cross-Project Live Radar & Recent Switcher (never hidden by collapsed sidebar folders) -->
@@ -105,6 +106,8 @@
           <div id="radar-summary-pills" class="radar-pills"></div>
         </div>
         <div class="radar-head-right">
+            <button id="btn-radar-sound" type="button" class="radar-icon-toggle" data-tip="Toggle completion sound" aria-label="Toggle completion sound"></button>
+            <button id="btn-radar-namer" type="button" class="radar-icon-toggle" data-tip="Sync window titles" aria-label="Sync window titles"></button>
           <button id="btn-radar-recent" type="button" class="btn-ghost btn-xs" aria-expanded="false" data-i18n="radar.recent_btn">Recent</button>
         </div>
       </div>
@@ -132,9 +135,9 @@
       </div>
       <div id="subagent-tree-meta" class="subagent-meta"></div>
       <div id="subagent-list" class="subagent-list"></div>
+      <button id="subagent-completed" type="button" class="btn-ghost btn-xs hidden" aria-controls="subagent-list" aria-expanded="false"></button>
     </section>
 
-      <button id="quota-teaser" class="panel quota-teaser" type="button" data-i18n="deck.quota_heading">Official quota and runway</button>
 
       <!-- Interactive KPI-Tab Hero Telemetry Surface -->
       <section class="panel panel-flush">
@@ -323,10 +326,6 @@
         <div id="quota-results" aria-live="polite"></div>
       </section>
       <section id="view-burn" class="panel hidden">
-        <section class="burn-pets" aria-labelledby="burn-pet-heading">
-          <h2 id="burn-pet-heading" data-i18n="deck.pet_controls">Burn Pet &amp; Pet Packs</h2>
-          <div id="burn-pet-controls"></div>
-        </section>
         <div class="usage-toolbar">
           <div class="seg-inline" role="group" aria-label="Time window">
             <button type="button" class="win-btn" data-uwin="24h">24H</button>
@@ -346,35 +345,35 @@
           </div>
         </div>
 
-        <div id="usage-audit-block" class="audit-card-block hidden">
-          <div class="hairline"></div>
-          <div class="subhead-row audit-head-row">
-            <div class="audit-title-group">
-              <h3 class="sub-title" data-i18n="usage.audit_heading">Local Burn Audit &amp; TTL Cliffs</h3>
-              <span id="audit-verdict-pill" class="status-pill ok hidden">HEALTHY</span>
-            </div>
-            <div class="audit-export-group">
-              <button id="btn-export-audit-png" type="button" class="btn-ghost btn-xs" data-i18n="usage.export_png">Export PNG</button>
-              <button id="btn-export-audit" type="button" class="btn-ghost btn-xs" data-i18n="usage.export_svg">SVG</button>
-            </div>
+        <div class="kpi-strip-4">
+          <div class="mini-kpi">
+            <span data-i18n="usage.kpi_cost">Est. Value</span>
+            <strong id="u-cost" class="accent">—</strong>
           </div>
-          <div id="audit-kpi-pills" class="xray-pills"></div>
-          <div id="audit-ttl-chips" class="audit-ttl-chips"></div>
-
-          <div id="audit-split-card" class="split-diag-card">
-            <div class="split-diag-head">
-              <span class="split-diag-title" data-i18n="usage.split_heading">Split-Cache &amp; Model-Switch</span>
-              <div id="audit-split-badges" class="xray-pills"></div>
-            </div>
-            <div id="audit-split-empty" class="split-diag-empty hidden" data-i18n="usage.split_none">No model/subagent splits detected</div>
-            <div id="audit-split-body" class="split-diag-body hidden">
-              <div id="audit-split-kpis" class="split-kpi-row"></div>
-              <div id="audit-split-list" class="split-trans-list"></div>
-            </div>
+          <div class="mini-kpi">
+            <span data-i18n="usage.kpi_saved">Cache Saved</span>
+            <strong id="u-saved" class="ok">—</strong>
           </div>
-
-          <div id="audit-findings-list" class="audit-findings-list"></div>
+          <div class="mini-kpi">
+            <span data-i18n="usage.kpi_tokens">Tokens</span>
+            <strong id="u-tokens">—</strong>
+          </div>
+          <div class="mini-kpi">
+            <span data-i18n="usage.kpi_cache">Cache Hit</span>
+            <strong id="u-cache">—</strong>
+          </div>
         </div>
+
+        <div id="u-attr-banner" class="inline-alert usage-note hidden"></div>
+
+        <div class="panel-head tight">
+          <span id="usage-chart-title" class="chart-caption" data-i18n="usage.trend_daily">Daily Trend</span>
+          <div class="seg-inline" role="group" aria-label="Chart metric">
+            <button type="button" class="metric-btn active" data-umetric="cost" data-i18n="usage.metric_cost">Value</button>
+            <button type="button" class="metric-btn" data-umetric="tokens" data-i18n="usage.metric_tokens">Tokens</button>
+          </div>
+        </div>
+        <div id="chart-usage" class="chart-usage"></div>
 
         <div class="share-card-bar">
           <div class="share-card-top">
@@ -410,35 +409,35 @@
           </div>
         </div>
 
-        <div class="kpi-strip-4">
-          <div class="mini-kpi">
-            <span data-i18n="usage.kpi_cost">Est. Value</span>
-            <strong id="u-cost" class="accent">—</strong>
+        <div id="usage-audit-block" class="audit-card-block hidden">
+          <div class="subhead-row audit-head-row">
+            <div class="audit-title-group">
+              <h3 class="sub-title" data-i18n="usage.audit_heading">Local Burn Audit</h3>
+              <span id="audit-verdict-pill" class="status-pill ok hidden">HEALTHY</span>
+            </div>
+            <span id="audit-summary" class="usage-footnote"></span>
+            <button id="btn-audit-details" type="button" class="btn-ghost btn-xs" aria-controls="audit-details" aria-expanded="false" data-i18n="usage.audit_details">Details ▾</button>
           </div>
-          <div class="mini-kpi">
-            <span data-i18n="usage.kpi_saved">Cache Saved</span>
-            <strong id="u-saved" class="ok">—</strong>
+          <div id="audit-details" class="hidden">
+          <div id="audit-kpi-pills" class="xray-pills"></div>
+          <div id="audit-ttl-chips" class="audit-ttl-chips"></div>
+
+          <div id="audit-split-card" class="split-diag-card">
+            <div class="split-diag-head">
+              <span class="split-diag-title" data-i18n="usage.split_heading">Split-Cache &amp; Model-Switch</span>
+              <div id="audit-split-badges" class="xray-pills"></div>
+            </div>
+            <div id="audit-split-empty" class="split-diag-empty hidden" data-i18n="usage.split_none">No model/subagent splits detected</div>
+            <div id="audit-split-body" class="split-diag-body hidden">
+              <div id="audit-split-kpis" class="split-kpi-row"></div>
+              <div id="audit-split-list" class="split-trans-list"></div>
+            </div>
           </div>
-          <div class="mini-kpi">
-            <span data-i18n="usage.kpi_tokens">Tokens</span>
-            <strong id="u-tokens">—</strong>
-          </div>
-          <div class="mini-kpi">
-            <span data-i18n="usage.kpi_cache">Cache Hit</span>
-            <strong id="u-cache">—</strong>
+
+          <div id="audit-findings-list" class="audit-findings-list"></div>
           </div>
         </div>
 
-        <div id="u-attr-banner" class="inline-alert usage-note hidden"></div>
-
-        <div class="panel-head tight">
-          <span id="usage-chart-title" class="chart-caption" data-i18n="usage.trend_daily">Daily Trend</span>
-          <div class="seg-inline" role="group" aria-label="Chart metric">
-            <button type="button" class="metric-btn active" data-umetric="cost" data-i18n="usage.metric_cost">Value</button>
-            <button type="button" class="metric-btn" data-umetric="tokens" data-i18n="usage.metric_tokens">Tokens</button>
-          </div>
-        </div>
-        <div id="chart-usage" class="chart-usage"></div>
 
         <div class="hairline"></div>
         <div class="subhead-row">
@@ -492,20 +491,33 @@
         </div>
 
       </section>
-        <section class="panel">
-        <div class="deck-pet-card">
-          <div class="panel-head">
-            <h2 class="panel-title" data-i18n="deck.pet_beta">Burn pet · Beta preview</h2>
-            <button id="btn-pet-engine" type="button" class="btn-ghost btn-xs pet-toggle" aria-pressed="false"></button>
-          </div>
-          <p class="usage-footnote" data-i18n="deck.pet_skins">Skin packs</p>
-          <code>~/.gemini/antigravity/agy-hyper/pets/</code>
-          <div class="pet-actions">
-            <button id="btn-radar-sound" type="button" class="radar-icon-toggle" data-tip="Toggle completion sound" aria-label="Toggle completion sound"></button>
-            <button id="btn-radar-namer" type="button" class="radar-icon-toggle" data-tip="Sync window titles" aria-label="Sync window titles"></button>
+      <section id="burn-pet-showcase" class="panel" aria-labelledby="burn-pet-heading">
+        <div class="panel-head">
+          <h2 id="burn-pet-heading" class="panel-title" data-i18n="deck.pet_controls">Burn Pet</h2>
+          <div class="pet-showcase-actions">
+            <span id="pet-active-pack" class="mono-tag"></span>
+            <label class="toggle-row pet-switch">
+              <input id="tog-burn-pet" type="checkbox" role="switch" aria-labelledby="burn-pet-heading" disabled>
+            </label>
           </div>
         </div>
-        </section>
+        <div class="pet-showcase-body">
+          <div class="pet-preview-stage" aria-hidden="true">
+            <canvas id="pet-preview-canvas" class="hidden" width="136" height="136"></canvas>
+            <svg id="pet-preview-fallback" viewBox="0 0 68 68" width="68" height="68">
+              <ellipse cx="34" cy="55" rx="18" ry="4" fill="#191923" opacity=".13"/>
+              <path fill="#292736" d="M35 9c3 11-3 15 4 23 3-3 5-7 5-11 6 7 10 14 10 20a20 20 0 0 1-40 0c0-12 12-19 21-32Z"/>
+              <path fill="#f48b58" d="M35 29c2 6 1 10 5 12l5-5c4 12-1 18-11 18-8 0-13-4-13-11 0-7 7-10 14-14Z"/>
+              <circle cx="29" cy="44" r="2" fill="#292736"/>
+              <circle cx="39" cy="44" r="2" fill="#292736"/>
+            </svg>
+          </div>
+          <div>
+            <div id="burn-pet-controls"></div>
+            <p class="usage-footnote pet-pack-path">~/.gemini/antigravity/agy-hyper/pets/ · ~/.codex/pets/</p>
+          </div>
+        </div>
+      </section>
         <section class="panel">
         <div class="panel-head">
           <h2 class="panel-title" data-i18n="engine.heading">Rust Daemon &amp; In-Memory Cache</h2>
@@ -533,70 +545,70 @@
               <strong data-i18n="engine.tog_mcp_read_title">MCP Context Pack &amp; Search</strong>
               <small data-i18n="engine.tog_mcp_read_desc">Enable hyper_pack &amp; hyper_search for bundled AST + ripgrep reads</small>
             </div>
-            <input id="tog-mcp-read" type="checkbox" data-toggle="enable_mcp_read">
+            <input id="tog-mcp-read" type="checkbox" role="switch" data-toggle="enable_mcp_read">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_mcp_edit_title">MCP Atomic Edit (WAL)</strong>
               <small data-i18n="engine.tog_mcp_edit_desc">Disable to keep Antigravity's native inline edit diff cards (passive WAL stays active)</small>
             </div>
-            <input id="tog-mcp-edit" type="checkbox" data-toggle="enable_mcp_edit">
+            <input id="tog-mcp-edit" type="checkbox" role="switch" data-toggle="enable_mcp_edit">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_mcp_check_title">MCP Sync Check Runner</strong>
               <small data-i18n="engine.tog_mcp_check_desc">Run <=60s build/test checks in-loop to avoid background cache drops</small>
             </div>
-            <input id="tog-mcp-check" type="checkbox" data-toggle="enable_mcp_check">
+            <input id="tog-mcp-check" type="checkbox" role="switch" data-toggle="enable_mcp_check">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_prewarm_title">Tier-2 Speculative Pre-warm</strong>
               <small data-i18n="engine.tog_prewarm_desc">Debounced background read-only check keyed by workspace revision</small>
             </div>
-            <input id="tog-prewarm" type="checkbox" data-toggle="prewarm_tier2">
+            <input id="tog-prewarm" type="checkbox" role="switch" data-toggle="prewarm_tier2">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_secret_title">Secret File Shield</strong>
               <small data-i18n="engine.tog_secret_desc">Block .env, *.pem, *.key, id_rsa across search and edits</small>
             </div>
-            <input id="tog-secret" type="checkbox" data-toggle="block_secret_files">
+            <input id="tog-secret" type="checkbox" role="switch" data-toggle="block_secret_files">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_argv_title">Allow Safe-List Argv Checks</strong>
               <small data-i18n="engine.tog_argv_desc">Permit allowlisted shell-free tool commands</small>
             </div>
-            <input id="tog-argv" type="checkbox" data-toggle="allow_custom_argv_checks">
+            <input id="tog-argv" type="checkbox" role="switch" data-toggle="allow_custom_argv_checks">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_pill_title">SessionStart Launch Pill</strong>
               <small data-i18n="engine.tog_pill_desc">Show one-line Hyper Deck quick link on new chats</small>
             </div>
-            <input id="tog-pill" type="checkbox" data-toggle="enable_ui_pill">
+            <input id="tog-pill" type="checkbox" role="switch" data-toggle="enable_ui_pill">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_watchdog_title">Desktop Subagent Alerts</strong>
               <small data-i18n="engine.tog_watchdog_desc">Send a 1-shot OS notification when a background subagent stalls or crash-loops</small>
             </div>
-            <input id="tog-watchdog-notify" type="checkbox" data-toggle="enable_watchdog_notify">
+            <input id="tog-watchdog-notify" type="checkbox" role="switch" data-toggle="enable_watchdog_notify">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_namer_title">Auto Session Naming</strong>
               <small data-i18n="engine.tog_namer_desc">Coalesced Stop-hook naming via local Connect-RPC (preserves manual titles)</small>
             </div>
-            <input id="tog-session-naming" type="checkbox" data-toggle="session_naming">
+            <input id="tog-session-naming" type="checkbox" role="switch" data-toggle="session_naming">
           </label>
           <label class="toggle-row">
             <div>
               <strong data-i18n="engine.tog_sound_title">Radar Earcon Chimes</strong>
               <small data-i18n="engine.tog_sound_desc">Play subtle macOS system chimes when background tasks finish or wait for input</small>
             </div>
-            <input id="tog-radar-sound" type="checkbox" data-toggle="enable_radar_sound">
+            <input id="tog-radar-sound" type="checkbox" role="switch" data-toggle="enable_radar_sound">
           </label>
           <div class="toggle-row toggle-row-split">
             <label for="tog-update-check" class="toggle-row-copy">
@@ -605,7 +617,7 @@
             </label>
             <div class="toggle-row-controls">
               <button id="btn-check-update" type="button" class="btn-ghost btn-xs" data-i18n="engine.btn_check_update">Check for updates</button>
-              <input id="tog-update-check" type="checkbox" data-toggle="enable_update_check">
+              <input id="tog-update-check" type="checkbox" role="switch" data-toggle="enable_update_check">
             </div>
           </div>
         </div>
@@ -628,7 +640,6 @@
           <h2 class="panel-title" data-i18n="security.wal_heading">BLAKE3 WAL Transaction Ledger</h2>
           <span class="status-pill ok" data-i18n="security.enospc_safe">ENOSPC-Safe</span>
         </div>
-        <span id="rewind-safety" class="status-pill ok"></span>
         <div class="hairline"></div>
 
         <div class="subhead-row">

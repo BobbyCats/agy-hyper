@@ -22,6 +22,10 @@
     lastSessions: null,
     lastRadar: null,
     radarRecentOpen: false,
+    dismissedAlerts: new Set(),
+    completedOpen: new Set(),
+    auditExpanded: false,
+    quotaDetailsOpen: false,
     openDiffs: {},
     rollbackChecks: new Map(),
     tab: 'live',
@@ -114,28 +118,9 @@
     }
   }
 
-  async function fetchAuditSvgPayload() {
-    const days = state.usageWindow === '24h' ? 1 : state.usageWindow === '7d' ? 7 : state.usageWindow === '30d' ? 30 : 90;
-    const tz = -new Date().getTimezoneOffset();
-    const theme = isDark() ? 'dark' : 'light';
-    const res = await apiFetch(`/api/audit/svg?days=${days}&theme=${theme}&tzOffsetMins=${tz}`, { method: 'GET' });
-    const svgText = await res.text();
-    if (!svgText.trim().startsWith('<svg')) {
-      throw new Error('invalid SVG response');
-    }
-    return { days, theme, svgText };
-  }
 
-  function triggerBlobDownload(blob, filename) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-  }
+
+
 
   async function renderSvgToPngBlob(svgText, cardW, cardH, outW, outH, theme) {
     const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
@@ -305,70 +290,6 @@
     $('share-receipt').classList.remove('hidden');
   }
 
-  async function exportAuditSvg() {
-    const btn = $('btn-export-audit');
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    const prev = btn.textContent;
-    btn.textContent = t('usage.exporting_card');
-    try {
-      const { days, theme, svgText } = await fetchAuditSvgPayload();
-      const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
-      triggerBlobDownload(blob, `agy-hyper-audit-${days}d-${theme}.svg`);
-      showToast(t('usage.toast_audit_ok'));
-    } catch (e) {
-      showToast(t('usage.toast_audit_err', { err: String(e?.message || e) }));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = prev;
-    }
-  }
-
-  async function exportAuditPng() {
-    const btn = $('btn-export-audit-png');
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    const prev = btn.textContent;
-    btn.textContent = t('usage.exporting_card');
-    try {
-      const { days, theme, svgText } = await fetchAuditSvgPayload();
-      const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
-      const svgUrl = URL.createObjectURL(svgBlob);
-      try {
-        const img = await new Promise((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error('failed to decode SVG for PNG export'));
-          el.src = svgUrl;
-        });
-        const scale = 2;
-        const pad = 20;
-        const cardW = 920;
-        const cardH = 560;
-        const canvas = document.createElement('canvas');
-        canvas.width = (cardW + pad * 2) * scale;
-        canvas.height = (cardH + pad * 2) * scale;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('canvas 2d context unavailable');
-        ctx.fillStyle = theme === 'dark' ? '#060911' : '#E2E8F0';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, pad * scale, pad * scale, cardW * scale, cardH * scale);
-        const pngBlob = await new Promise((resolve, reject) => {
-          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png');
-        });
-        triggerBlobDownload(pngBlob, `agy-hyper-audit-${days}d-${theme}.png`);
-        showToast(t('usage.toast_audit_png_ok'));
-      } finally {
-        URL.revokeObjectURL(svgUrl);
-      }
-    } catch (e) {
-      showToast(t('usage.toast_audit_err', { err: String(e?.message || e) }));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = prev;
-    }
-  }
-
   let petSaving = false;
   let petPrefs;
   let petReading = false;
@@ -379,25 +300,27 @@
 
   function petIsEnabled() {
     const snapshot = state.lastSnap?.config?.burn_pet_enabled;
-    return state.tab === 'burn' ? (petPrefs?.enabled ?? Boolean(snapshot)) : (snapshot ?? petPrefs?.enabled ?? false);
+    return state.tab === 'engine'
+      ? (petPrefs?.enabled ?? Boolean(snapshot))
+      : (snapshot ?? petPrefs?.enabled ?? false);
   }
 
   function renderPet() {
     const enabled = petIsEnabled();
     const hint = t(enabled ? 'deck.pet_on' : 'deck.pet_off');
-    for (const id of ['btn-pet-top', 'btn-pet-engine']) {
-      const button = $(id);
-      button.disabled = petSaving || (!petPrefs && !state.lastSnap?.config);
-      button.setAttribute('aria-pressed', String(enabled));
-      button.setAttribute('aria-label', hint);
-      button.dataset.tip = hint;
-    }
-    $('btn-pet-engine').textContent = hint;
-    if (state.tab === 'burn') renderBurnPetControls(petPrefs, petSaving, petReadFailed, savePet);
+    const button = $('btn-pet-top');
+    button.disabled = petSaving || (!petPrefs && !state.lastSnap?.config);
+    button.setAttribute('aria-pressed', String(enabled));
+    button.setAttribute('aria-label', hint);
+    button.dataset.tip = hint;
+    const toggle = $('tog-burn-pet');
+    toggle.checked = enabled;
+    toggle.disabled = button.disabled;
+    if (state.tab === 'engine') renderBurnPetControls(petPrefs, petSaving, petReadFailed, savePet);
   }
 
   async function pollPets() {
-    if (petReading || petSaving || state.tab !== 'burn') return;
+    if (petReading || petSaving || state.tab !== 'engine') return;
     petReading = true;
     const version = petWriteVersion;
     try {
@@ -456,7 +379,6 @@
 
   function renderQuotaStatus() {
     const result = state.quota;
-    const preview = $('quota-teaser');
     const results = $('quota-results');
     const bucketText = (bucket) => {
       const hours = Math.max(0, (bucket.resetAt - Date.now()) / 3600000);
@@ -464,6 +386,8 @@
       const runway = Math.max(0, bucket.runwayHours - (Date.now() - result.fetchedAt) / 3600000);
       return t(runway < hours ? 'deck.runway_risk' : 'deck.runway_ok', { hours: runway.toFixed(1) });
     };
+    const hasBuckets = Boolean(result?.available && result.buckets?.length);
+    $('quota-panel').classList.toggle('quota-compact', !hasBuckets);
     const fragment = document.createDocumentFragment();
     const line = (parent, tag, text, className) => {
       const element = document.createElement(tag);
@@ -472,12 +396,18 @@
       parent.append(element);
       return element;
     };
-    if (result?.available && result.buckets?.length) {
+    let details;
+    if (hasBuckets) {
+      details = document.createElement('details');
+      details.className = 'quota-details';
+      details.open = state.quotaDetailsOpen;
+      details.addEventListener('toggle', () => {
+        if (details.isConnected) state.quotaDetailsOpen = details.open;
+      });
+      line(details, 'summary', t('deck.quota_details'));
       const lang = window.i18next?.language || 'en';
       const buckets = result.buckets;
-      const soonest = [...buckets].sort((a, b) => a.remainingPct - b.remainingPct)[0];
       const name = (bucket) => [...new Set([bucket.familyLabel, bucket.label].filter(Boolean))].join(' · ');
-      preview.textContent = `${name(soonest)} · ${soonest.remainingPct.toFixed(0)}% · ${bucketText(soonest)} →`;
       for (const bucket of buckets) {
         const row = line(fragment, 'div', '', 'quota-bucket');
         const cycle = bucket.cycleHours === 168 ? t('deck.weekly') : bucket.cycleHours === 5 ? t('deck.five_hour') : bucket.mode;
@@ -491,26 +421,26 @@
           time: new Date(bucket.resetAt).toLocaleString(lang),
           hours: Math.max(0, (bucket.resetAt - Date.now()) / 3600000).toFixed(1),
         }), 'usage-footnote');
-        line(row, 'div', bucketText(bucket));
+        const detail = line(details, 'div', '', 'quota-bucket-detail');
+        line(detail, 'div', name(bucket) + ' · ' + bucketText(bucket));
         if (bucket.dayRate && bucket.weekRate) {
           const rates = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
           const usd = new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD' });
-          line(row, 'div', t('deck.pace', {
+          line(detail, 'div', t('deck.pace', {
             day: rates.format(bucket.dayRate.tokensPerHour), week: rates.format(bucket.weekRate.tokensPerHour),
             dayCost: usd.format(bucket.dayRate.costUsdPerHour), weekCost: usd.format(bucket.weekRate.costUsdPerHour),
           }), 'usage-footnote');
         }
       }
-      line(fragment, 'p', t('deck.wallet', { credits: result.credits ?? '—', resets: result.bankedResets }));
+      line(details, 'p', t('deck.wallet', { credits: result.credits ?? '—', resets: result.bankedResets }));
     } else {
-      preview.textContent = t('deck.quota_heading') + ' →';
       const reasons = ['missing', 'auth', 'timeout', 'command_failed', 'schema'];
       const reason = reasons.includes(result?.reason) ? result.reason : 'command_failed';
       line(fragment, 'p', result ? t('deck.quota_' + reason) : t('deck.quota_loading'), 'usage-footnote');
     }
     const flags = result?.attribution;
-    if (flags) {
-      const wrap = line(fragment, 'div', '', 'quota-attribution');
+    if (flags && hasBuckets) {
+      const wrap = line(details, 'div', '', 'quota-attribution');
       const pct = (turns) => Math.round(turns * 100 / flags.turns);
       line(wrap, 'strong', t('deck.attribution'));
       line(wrap, 'p', t('deck.attribution_ranges', {
@@ -528,6 +458,7 @@
       }
       line(wrap, 'p', t('deck.attribution_detail', flags), 'usage-footnote');
     }
+    if (details) fragment.append(details);
     results.replaceChildren(fragment);
   }
 
@@ -542,6 +473,7 @@
     if (state.lastUsage && state.tab === 'burn') {
       renderUsageReport(state.lastUsage, state);
     }
+    $('btn-audit-details').textContent = t(state.auditExpanded ? 'usage.audit_hide' : 'usage.audit_details');
     if (state.lastAudit && state.tab === 'burn') {
       renderAuditPanel(state.lastAudit);
     }
@@ -791,6 +723,8 @@
     if (persist) localStorage.setItem('agy-hyper-deck-tab', tab);
     const live = tab === 'live';
     $('live-controls').classList.toggle('hidden', !live);
+    document.querySelector('.session-bar').classList.toggle('hidden', !live);
+    if (!live) $('quota-alerts-strip').classList.add('hidden');
     $('view-live').classList.toggle('hidden', !live || liveView !== 'dashboard');
     $('view-sessions').classList.toggle('hidden', !live || liveView !== 'sessions');
     $('view-tools').classList.toggle('hidden', live);
@@ -801,15 +735,10 @@
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
     });
-    if (state.tab === 'burn') {
-      pollPets();
+    if (tab === 'engine') pollPets();
+    if (tab === 'burn') {
       pollUsage();
       pollAudit();
-      if (!state.sharePreviewOpen) {
-        state.sharePreviewOpen = true;
-        syncSharePreviewButton();
-        refreshSharePreview();
-      }
     }
     if (live && liveView === 'sessions') pollSessions();
     if (live || tab === 'burn') { renderQuotaStatus(); pollQuota(); }
@@ -1100,9 +1029,10 @@
   document.querySelectorAll('[data-live-view]').forEach((button) => {
     button.addEventListener('click', () => setDeckTab('live', button.dataset.liveView));
   });
-  $('quota-teaser').addEventListener('click', () => setDeckTab('burn'));
+  $('btn-open-burn').addEventListener('click', () => setDeckTab('burn'));
   $('quota-refresh').addEventListener('click', () => pollQuota(true));
-  for (const id of ['btn-pet-top', 'btn-pet-engine']) $(id).addEventListener('click', togglePet);
+  $('btn-pet-top').addEventListener('click', togglePet);
+  $('tog-burn-pet').addEventListener('change', (event) => savePet({ enabled: event.currentTarget.checked }));
 
   $('btn-radar-recent')?.addEventListener('click', () => {
     state.radarRecentOpen = !state.radarRecentOpen;
@@ -1230,6 +1160,17 @@
   });
 
   $('quota-alerts-strip')?.addEventListener('click', async (ev) => {
+    if (ev.target.closest('[data-alert-expand]')) {
+      state.expandedAlert = state.expandedAlert === state.visibleAlert ? null : state.visibleAlert;
+      render();
+      $('quota-alerts-strip').querySelector('[data-alert-expand]')?.focus();
+      return;
+    }
+    if (ev.target.closest('[data-alert-dismiss]')) {
+      state.dismissedAlerts.add(state.visibleAlert);
+      render();
+      return;
+    }
     const btn = ev.target.closest('[data-alert-copy-compact]');
     if (!btn) return;
     const ok = await copyTextReliable('/compact');
@@ -1240,12 +1181,18 @@
     syncLiveFx();
   });
 
-  $('btn-export-audit-png')?.addEventListener('click', () => {
-    exportAuditPng();
+  $('btn-audit-details').addEventListener('click', (event) => {
+    state.auditExpanded = !state.auditExpanded;
+    $('audit-details').classList.toggle('hidden', !state.auditExpanded);
+    event.currentTarget.setAttribute('aria-expanded', String(state.auditExpanded));
+    event.currentTarget.textContent = t(state.auditExpanded ? 'usage.audit_hide' : 'usage.audit_details');
   });
 
-  $('btn-export-audit')?.addEventListener('click', () => {
-    exportAuditSvg();
+  $('subagent-completed').addEventListener('click', () => {
+    const key = state.lastSnap?.session_tree?.root_conversation_id || state.selectedConvId;
+    if (state.completedOpen.has(key)) state.completedOpen.delete(key);
+    else state.completedOpen.add(key);
+    render();
   });
 
   $('btn-export-share-png').addEventListener('click', (e) => exportShareCard(e.currentTarget, 'png'));

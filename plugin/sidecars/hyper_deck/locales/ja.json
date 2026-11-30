@@ -82,7 +82,9 @@
     "row_tooltip_done": "完了 · 最終単窓 {{ctx}} · 累計 {{cum}}（{{turns}} ターン）· キャッシュ {{cache}}%",
     "row_tooltip_done_peak": "完了（ピーク上限超過）· 最終単窓 {{ctx}} · 累計 {{cum}}（{{turns}} ターン）· キャッシュ {{cache}}%",
     "split_drop_badge": "切替 -{{pct}}%",
-    "split_drop_tip": "親 {{orch}}% → サブ {{exec}}%（初回 {{cold}}%）· 未キャッシュ損失 {{penalty}}"
+    "split_drop_tip": "親 {{orch}}% → サブ {{exec}}%（初回 {{cold}}%）· 未キャッシュ損失 {{penalty}}",
+    "completed_show": "完了 {{count}} 件を表示 ▾",
+    "completed_hide": "完了 {{count}} 件を隠す ▴"
   },
   "pulse": {
     "heading": "プロンプトキャッシュ保温ウィンドウ",
@@ -268,7 +270,7 @@
     "toast_currency_err": "通貨変更失敗: {{err}}",
     "toast_fx_ok": "最新為替を反映しました（{{detail}}）",
     "toast_fx_err": "為替同期失敗: {{err}}",
-    "audit_heading": "ローカル消費診断 & TTL 崖",
+    "audit_heading": "ローカル消費監査",
     "export_png": "PNG 出力",
     "export_svg": "SVG",
     "exporting_card": "出力中…",
@@ -304,7 +306,11 @@
     "share_preview_loading": "匿名カードを生成中…",
     "share_privacy_note": "100% ローカル匿名化 — パス・リポジトリ名・ユーザー名・セッション UUID を完全除去。",
     "toast_share_png_ok": "匿名化 2x PNG シェアカードを出力しました（パス・UUID 除去済）",
-    "toast_share_svg_ok": "匿名化 SVG シェアカードを出力しました（パス・UUID 除去済）"
+    "toast_share_svg_ok": "匿名化 SVG シェアカードを出力しました（パス・UUID 除去済）",
+    "audit_details": "詳細 ▾",
+    "audit_hide": "詳細を隠す ▴",
+    "audit_summary_ttl": "キャッシュ失効 {{seconds}} 秒",
+    "audit_summary_switch": "切り替え時 −{{percent}}%"
   },
   "update": {
     "pill_badge": "↑ v{{version}}",
@@ -425,7 +431,12 @@
     "orchestrator_badge": "オーケストレータ",
     "alert_critical_tag": "重大",
     "alert_warning_tag": "注意",
-    "alert_more": "他 {{count}} 件"
+    "alert_more": "他 {{count}} 件",
+    "pet_patrol": "デスクトップ巡回",
+    "pet_demo": "アクションを試す",
+    "pet_open_deck": "Hyper Deck を開く",
+    "pet_left": "左へ走る",
+    "pet_right": "右へ走る"
   },
   "alerts": {
     "orchestrator_badge": "オーケストレータ",
@@ -454,7 +465,7 @@
     "copy_compact_btn": "/compact コピー"
   },
   "deck": {
-    "pet_controls": "バーンペットとパック",
+    "pet_controls": "バーンペット",
     "pet_pack": "パック",
     "pet_size": "サイズ",
     "pet_flavor": "モード",
@@ -505,6 +516,11 @@
     "copied": "画像をコピーしました",
     "copy_saved": "クリップボードを使えないため、PNG を {{path}} に保存しました",
     "saved": "{{path}} に保存しました",
-    "reveal": "Finder で表示"
+    "reveal": "Finder で表示",
+    "quota_details": "残り時間の詳細",
+    "quota_link": "割り当てと残り時間 →",
+    "expand": "展開 ▾",
+    "collapse": "折りたたむ ▴",
+    "dismiss": "閉じる ✕"
   }
 }

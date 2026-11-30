@@ -82,7 +82,9 @@
     "row_tooltip_done": "已结束 · 末轮单窗 {{ctx}} · 累计 {{cum}}（{{turns}} 轮）· 缓存 {{cache}}%",
     "row_tooltip_done_peak": "已结束（历史峰值超红线）· 末轮单窗 {{ctx}} · 累计 {{cum}}（{{turns}} 轮）· 缓存 {{cache}}%",
     "split_drop_badge": "切换 -{{pct}}%",
-    "split_drop_tip": "主控 {{orch}}% → 子代理 {{exec}}%（冷启动 {{cold}}%）· 未命中惩罚 {{penalty}}"
+    "split_drop_tip": "主控 {{orch}}% → 子代理 {{exec}}%（冷启动 {{cold}}%）· 未命中惩罚 {{penalty}}",
+    "completed_show": "展开 {{count}} 个已完成 ▾",
+    "completed_hide": "收起 {{count}} 个已完成 ▴"
   },
   "pulse": {
     "heading": "Prompt 缓存保鲜窗口",
@@ -268,7 +270,7 @@
     "toast_currency_err": "货币切换失败：{{err}}",
     "toast_fx_ok": "实时汇率已更新（{{detail}}）",
     "toast_fx_err": "汇率同步失败：{{err}}",
-    "audit_heading": "本机烧钱诊断与缓存断崖",
+    "audit_heading": "本地消耗审计",
     "export_png": "导出 PNG 战报",
     "export_svg": "SVG",
     "exporting_card": "生成中…",
@@ -304,7 +306,11 @@
     "share_preview_loading": "正在本地生成脱敏卡片…",
     "share_privacy_note": "100% 本地脱敏生成 — 自动剥离本机路径、仓库名、用户名与会话 UUID。",
     "toast_share_png_ok": "已导出脱敏 2x PNG 分享卡（零路径 / 零 UUID）",
-    "toast_share_svg_ok": "已导出脱敏 SVG 分享卡（零路径 / 零 UUID）"
+    "toast_share_svg_ok": "已导出脱敏 SVG 分享卡（零路径 / 零 UUID）",
+    "audit_details": "详情 ▾",
+    "audit_hide": "收起详情 ▴",
+    "audit_summary_ttl": "缓存断崖 {{seconds}} 秒",
+    "audit_summary_switch": "切换后下降 {{percent}}%"
   },
   "update": {
     "pill_badge": "↑ v{{version}}",
@@ -425,7 +431,12 @@
     "orchestrator_badge": "编排模式",
     "alert_critical_tag": "严重",
     "alert_warning_tag": "预警",
-    "alert_more": "另有 {{count}} 条"
+    "alert_more": "另有 {{count}} 条",
+    "pet_patrol": "桌面巡游",
+    "pet_demo": "动作演示",
+    "pet_open_deck": "打开 Hyper Deck",
+    "pet_left": "向左跑",
+    "pet_right": "向右跑"
   },
   "alerts": {
     "orchestrator_badge": "编排模式",
@@ -454,7 +465,7 @@
     "copy_compact_btn": "复制 /compact"
   },
   "deck": {
-    "pet_controls": "悬浮宠物与宠物包",
+    "pet_controls": "烧钱宠物",
     "pet_pack": "宠物包",
     "pet_size": "尺寸",
     "pet_flavor": "模式",
@@ -505,6 +516,11 @@
     "copied": "已复制图片",
     "copy_saved": "剪贴板不可用，PNG 已保存到 {{path}}",
     "saved": "已保存到 {{path}}",
-    "reveal": "在访达中显示"
+    "reveal": "在访达中显示",
+    "quota_details": "续航详情",
+    "quota_link": "额度与续航 →",
+    "expand": "展开 ▾",
+    "collapse": "收起 ▴",
+    "dismiss": "关闭 ✕"
   }
 }

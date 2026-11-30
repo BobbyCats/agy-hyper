@@ -399,7 +399,7 @@
     setCustomSelectOptions('session-select', items, currentVal);
   }
 
-  function renderSubagentStrip(tree, activeConvId, onSelectSession, collisions = []) {
+  function renderSubagentStrip(tree, activeConvId, onSelectSession, collisions, completedOpen) {
     const strip = $('subagent-strip');
     if (!strip) return;
     if (!tree || !tree.subagents?.length) {
@@ -518,7 +518,19 @@
         });
 
     const list = $('subagent-list');
+    const colliding = new Set(collisions.flatMap((item) => item.writers || [])
+      .map((writer) => writer.conversation_id || writer.id || writer));
+    const isCompleted = (sub) => !sub.active && !sub.stalled && !sub.error_loop
+      && !sub.error && sub.state !== 'error' && sub.health_reason !== 'error_loop' && !sub.collision && !colliding.has(sub.conversation_id);
+    const completed = tree.subagents.filter(isCompleted);
+    const collapsible = completed.length > 2 || (completed.length > 0 && tree.subagents.some((sub) => sub.active));
+    const expanded = completedOpen.has(tree.root_conversation_id || activeConvId);
+    const disclosure = $('subagent-completed');
+    disclosure.classList.toggle('hidden', !collapsible);
+    disclosure.setAttribute('aria-expanded', String(expanded));
+    disclosure.textContent = t(expanded ? 'subagents.completed_hide' : 'subagents.completed_show', { count: completed.length });
     list.innerHTML = tree.subagents
+      .filter((sub) => !collapsible || expanded || !isCompleted(sub))
       .map((sub) => {
         const isSel = sub.conversation_id === activeConvId;
         const role = sub.agent_name || 'sub';
@@ -788,7 +800,7 @@
     if (verdictEl) {
       const v = String(audit.verdict || '').toUpperCase();
       if (v === 'BLEEDING' || v === 'WATCH' || v === 'HEALTHY') {
-        const cls = v === 'BLEEDING' ? 'err' : v === 'WATCH' ? 'warn' : 'ok';
+        const cls = v === 'BLEEDING' ? 'err' : v === 'WATCH' ? 'warn' : 'muted';
         const lblKey = v === 'BLEEDING' ? 'usage.verdict_bleeding' : v === 'WATCH' ? 'usage.verdict_watch' : 'usage.verdict_healthy';
         verdictEl.className = `status-pill ${cls}`;
         verdictEl.textContent = t(lblKey);
@@ -864,10 +876,16 @@
     $('audit-kpi-pills').innerHTML = pills.join('');
 
     const cliffs = audit.model_ttl_cliffs || [];
+    const ttl = Math.min(...cliffs.map(({ effective_ttl_secs }) => effective_ttl_secs).filter(Number.isFinite));
+    const switchDrop = Math.round(audit.split_cache?.headline_cache_drop_pct || 0);
+    $('audit-summary').textContent = [
+      Number.isFinite(ttl) && t('usage.audit_summary_ttl', { seconds: ttl }),
+      switchDrop > 0 && t('usage.audit_summary_switch', { percent: switchDrop }),
+    ].filter(Boolean).join(' · ');
     $('audit-ttl-chips').innerHTML = cliffs
       .slice(0, 6)
       .map((m) => {
-        const cls = m.effective_ttl_secs <= 120 ? 'high' : m.effective_ttl_secs <= 180 ? 'warn' : 'ok';
+        const cls = m.source !== 'empirical' ? 'ok' : m.effective_ttl_secs <= 120 ? 'high' : m.effective_ttl_secs <= 180 ? 'warn' : 'ok';
         const tag = m.source === 'empirical' ? 'emp' : 'def';
         return `<span class="audit-ttl-chip ${cls}" data-tip="n=${m.total_samples}">${escapeHtml(m.model_family)} · ${m.effective_ttl_secs}s (${tag})</span>`;
       })
@@ -891,7 +909,7 @@
         splitEmpty.classList.add('hidden');
         splitBody.classList.remove('hidden');
         const dropPct = Math.round(sc.headline_cache_drop_pct || 0);
-        const dropCls = dropPct >= 35 ? 'err' : dropPct >= 15 ? 'warn' : 'ok';
+        const dropCls = dropPct >= 35 ? 'err' : dropPct >= 15 ? 'warn' : 'muted';
         const ccy = audit.currency || 'USD';
         splitBadges.innerHTML = [
           `<span class="status-pill ${dropCls}">${escapeHtml(t('usage.split_drop_badge', { pct: dropPct }))}</span>`,
@@ -930,7 +948,7 @@
             const pre = Math.round((tr.pre_cache_hit_ratio || 0) * 100);
             const post = Math.round((tr.post_cache_hit_ratio || 0) * 100);
             const trDrop = Math.round(tr.cache_drop_pct || 0);
-            const trDropCls = trDrop >= 35 ? 'err' : trDrop >= 15 ? 'warn' : 'ok';
+            const trDropCls = trDrop >= 35 ? 'err' : trDrop >= 15 ? 'warn' : 'muted';
             const uncached = fmtTokens(tr.uncached_input_tokens || 0);
             return `
               <div class="split-trans-row">
@@ -1009,7 +1027,7 @@
     }
   }
 
-  function renderQuotaAlerts(snap) {
+  function renderQuotaAlerts(snap, state) {
     const orchBadge = $('orchestrator-badge');
     if (orchBadge) {
       const active = Boolean(snap?.orchestrator_active);
@@ -1024,24 +1042,25 @@
 
     const strip = $('quota-alerts-strip');
     if (!strip) return;
+    if (state.tab !== 'live') { strip.classList.add('hidden'); return; }
     const rawAlerts = Array.isArray(snap?.quota_alerts) ? snap.quota_alerts : [];
     // Normal Collapses / Abnormal Auto-Surfaces: show warning/critical + actionable banked_reset_ready
     const visible = rawAlerts.filter((al) => {
       const sev = String(al?.severity || 'info').toLowerCase();
       const code = String(al?.code || '').toLowerCase();
-      return sev === 'critical' || sev === 'warning' || code === 'banked_reset_ready';
+      return sev === 'critical' || sev === 'error' || sev === 'warning' || code === 'banked_reset_ready';
     });
-    if (!visible.length) {
+    const signatureOf = (alert) => JSON.stringify([
+      alert.code, alert.severity, alert.session_id, alert.title, alert.detail,
+      Object.entries(alert.params || {}).sort(),
+    ]);
+    const alert = visible.find((item) => !state.dismissedAlerts.has(signatureOf(item)));
+    if (!alert) {
       strip.classList.add('hidden');
       strip.innerHTML = '';
+      delete strip.dataset.rendered;
       return;
     }
-
-    const badgeForCode = (code) => {
-      const key = `alerts.code_${String(code || '').toLowerCase()}`;
-      const translated = t(key);
-      return translated === key ? t('alerts.code_default') : translated;
-    };
 
     const localizeAlert = (al) => {
       const code = String(al?.code || '').toLowerCase();
@@ -1082,41 +1101,37 @@
         return tr;
       };
 
-      const badge = badgeForCode(code);
+      const badgeKey = `alerts.code_${code}`;
+      const badge = t(badgeKey, { defaultValue: t('alerts.code_default') });
       return {
-        badge,
         title: tryKey('title', al?.title || badge),
         detail: tryKey('detail', al?.detail || ''),
         hint: al?.action_hint || code === 'banked_reset_ready' ? tryKey('hint', al?.action_hint || '') : '',
       };
     };
 
+    const signature = signatureOf(alert);
+    state.visibleAlert = signature;
+    const expanded = state.expandedAlert === signature;
+    const loc = localizeAlert(alert);
+    const cls = alert.severity === 'critical' || alert.severity === 'error' ? 'err' : 'warn';
     strip.classList.remove('hidden');
-    strip.innerHTML = visible
-      .slice(0, 4)
-      .map((al) => {
-        const sev = String(al?.severity || 'info').toLowerCase();
-        const cls = sev === 'critical' ? 'err' : sev === 'warning' ? 'warn' : 'info';
-        const code = String(al?.code || '').toLowerCase();
-        const loc = localizeAlert(al);
-        const actionBtn =
-          code === 'zero_cache_streak'
-            ? `<button type="button" class="btn-ghost btn-xs" data-alert-copy-compact="1">${escapeHtml(t('alerts.copy_compact_btn'))}</button>`
-            : '';
-        return `
-          <div class="quota-alert-row ${cls}">
-            <div class="quota-alert-copy">
-              <div class="quota-alert-head">
-                <span class="status-pill ${cls}">${escapeHtml(loc.badge)}</span>
-                <span class="quota-alert-title">${escapeHtml(loc.title)}</span>
-              </div>
-              ${loc.detail ? `<span class="quota-alert-detail">${escapeHtml(loc.detail)}</span>` : ''}
-              ${loc.hint ? `<span class="quota-alert-hint">${escapeHtml(loc.hint)}</span>` : ''}
-            </div>
-            ${actionBtn}
-          </div>`;
-      })
-      .join('');
+    const markup = `
+      <div class="quota-alert-summary">
+        <i class="quota-alert-dot ${cls}" aria-hidden="true"></i>
+        <span class="quota-alert-title">${escapeHtml(loc.title)}</span>
+        <button type="button" class="btn-ghost btn-xs" data-alert-expand aria-controls="quota-alert-detail" aria-expanded="${expanded}">${escapeHtml(t(expanded ? 'deck.collapse' : 'deck.expand'))}</button>
+        <button type="button" class="btn-ghost btn-xs" data-alert-dismiss>${escapeHtml(t('deck.dismiss'))}</button>
+      </div>
+      <div id="quota-alert-detail" class="quota-alert-copy${expanded ? '' : ' hidden'}">
+        ${loc.detail ? `<span class="quota-alert-detail">${escapeHtml(loc.detail)}</span>` : ''}
+        ${loc.hint ? `<span class="quota-alert-hint">${escapeHtml(loc.hint)}</span>` : ''}
+        ${alert.code === 'zero_cache_streak' ? `<button type="button" class="btn-ghost btn-xs" data-alert-copy-compact>${escapeHtml(t('alerts.copy_compact_btn'))}</button>` : ''}
+      </div>`;
+    if (strip.dataset.rendered !== markup) {
+      strip.innerHTML = markup;
+      strip.dataset.rendered = markup;
+    }
   }
 
   function renderSimpleXrayMicroBar(bench) {
@@ -1166,7 +1181,7 @@
 
     $('version-pill').textContent = `v${eng.version || snap.version || snap.update_state?.current_version || '0.6.3'}`;
     renderUpdateRadar(snap, state);
-    renderQuotaAlerts(snap);
+    renderQuotaAlerts(snap, state);
     renderSimpleXrayMicroBar(bench);
     const isUds = snap.transport === 'uds-daemon';
     $('daemon-dot').classList.toggle('warn', !isUds);
@@ -1175,7 +1190,7 @@
       : t('app.daemon_fallback', { rtt: snap.rpc_rtt_ms ?? 0 });
 
     renderSessionSelect(snap.recent_sessions, tree, state.selectedConvId, activeConvId);
-    renderSubagentStrip(tree, activeConvId, onSelectSession, snap.write_collisions || []);
+    renderSubagentStrip(tree, activeConvId, onSelectSession, snap.write_collisions || [], state.completedOpen);
     renderSessionUsageRibbon(snap);
 
     const selectedSub = tree?.selected_is_subagent
@@ -1281,7 +1296,6 @@
     const secretDot = $('pill-secret').querySelector('i');
     if (secretDot) secretDot.className = cfg.block_secret_files ? 'dot-ok' : 'dot-off';
 
-    $('rewind-safety').textContent = t('shield.' + (cfg.profile || 'balanced') + '_title');
     const txs = snap.transactions || [];
     $('tx-count-badge').textContent = t('shield.tx_count', { count: txs.length });
     const txColBadge = $('tx-collision-badge');
@@ -1775,6 +1789,36 @@
     });
   }
 
+  async function renderPetPreview(id) {
+    const canvas = $('pet-preview-canvas');
+    const fallback = $('pet-preview-fallback');
+    if (canvas.dataset.pack === id) return;
+    canvas.dataset.pack = id;
+    canvas.classList.add('hidden');
+    fallback.classList.remove('hidden');
+    if (id === 'builtin:ember') return;
+    try {
+      const response = await root.api.apiFetch('/api/pet-atlas?id=' + encodeURIComponent(id));
+      if (!response.ok) return;
+      const bitmap = await createImageBitmap(await response.blob());
+      try {
+        if (canvas.dataset.pack !== id) return;
+        const width = bitmap.width / 8;
+        const height = bitmap.height / 9;
+        const scale = Math.min(canvas.width / width, canvas.height / height);
+        const w = width * scale;
+        const h = height * scale;
+        const context = canvas.getContext('2d');
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(bitmap, 0, 0, width, height, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+        canvas.classList.remove('hidden');
+        fallback.classList.add('hidden');
+      } finally {
+        bitmap.close();
+      }
+    } catch { /* Keep the built-in Ember visible if the pack disappeared or failed to decode. */ }
+  }
+
   function renderBurnPetControls(prefs, saving, failed, onChange) {
     const controls = $('burn-pet-controls');
     const signature = JSON.stringify([prefs, saving, failed, t('deck.pet_controls')]);
@@ -1786,16 +1830,16 @@
       return;
     }
     const fragment = document.createDocumentFragment();
-    const group = (field, label, selected, choices, showLabel = true) => {
+    const group = (field, label, selected, choices) => {
       const section = document.createElement('div');
       section.className = 'burn-pet-group';
       section.setAttribute('role', 'group');
       section.setAttribute('aria-label', label);
-      if (showLabel) {
-        const caption = document.createElement('span');
-        caption.textContent = label;
-        section.append(caption);
-      }
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      const options = document.createElement('div');
+      options.className = field === 'pet_id' ? 'pet-pack-options' : 'seg-inline';
+      section.append(caption, options);
       for (const [value, text] of choices) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -1805,20 +1849,22 @@
         button.disabled = saving;
         button.setAttribute('aria-pressed', String(value === selected));
         button.addEventListener('click', () => onChange({ [field]: value }));
-        section.append(button);
+        options.append(button);
       }
       fragment.append(section);
     };
-    group('enabled', t('deck.pet_controls'), prefs.enabled, [[true, t('deck.pet_on')], [false, t('deck.pet_off')]], false);
     const activePack = prefs.packs.find(({ id }) => id === prefs.active_id);
     const auto = t('menubar.pet_auto');
-    const autoLabel = prefs.selected_id ? auto : auto + ' · ' + (activePack?.displayName ?? t('menubar.pet_builtin'));
+    const activeName = activePack?.displayName ?? t('menubar.pet_builtin');
+    $('pet-active-pack').textContent = activeName;
+    renderPetPreview(prefs.active_id);
+    const autoLabel = prefs.selected_id ? auto : auto + ' · ' + activeName;
     group('pet_id', t('deck.pet_pack'), prefs.selected_id || '', [
       ['', autoLabel],
       ...prefs.packs.map(({ id, displayName }) => [id, displayName]),
       ['builtin:ember', t('menubar.pet_builtin')],
     ]);
-    group('size', t('deck.pet_size'), prefs.size, [['sm', '88px'], ['md', '112px'], ['lg', '144px']]);
+    group('size', t('deck.pet_size'), prefs.size, [['sm', 'S · 88px'], ['md', 'M · 112px'], ['lg', 'L · 144px']]);
     group('sfw', t('deck.pet_flavor'), prefs.sfw, [[false, t('menubar.pet_noir')], [true, t('menubar.pet_sfw')]]);
     controls.replaceChildren(fragment);
     if (focused) [...controls.querySelectorAll('button')].find((button) => button.dataset.petControl === focused)?.focus();

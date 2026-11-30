@@ -82,7 +82,9 @@
     "row_tooltip_done": "Finished · final window {{ctx}} · cum {{cum}} ({{turns}} turns) · cache {{cache}}%",
     "row_tooltip_done_peak": "Finished (peaked above redline) · final window {{ctx}} · cum {{cum}} ({{turns}} turns) · cache {{cache}}%",
     "split_drop_badge": "-{{pct}}% split",
-    "split_drop_tip": "Orchestrator {{orch}}% → Executor {{exec}}% (cold start {{cold}}%) · {{penalty}} uncached penalty"
+    "split_drop_tip": "Orchestrator {{orch}}% → Executor {{exec}}% (cold start {{cold}}%) · {{penalty}} uncached penalty",
+    "completed_show": "Show {{count}} completed ▾",
+    "completed_hide": "Hide {{count}} completed ▴"
   },
   "pulse": {
     "heading": "Prompt Cache Warmth",
@@ -268,7 +270,7 @@
     "toast_currency_err": "Currency switch failed: {{err}}",
     "toast_fx_ok": "Live FX updated ({{detail}})",
     "toast_fx_err": "FX sync failed: {{err}}",
-    "audit_heading": "Local Burn Audit & TTL Cliffs",
+    "audit_heading": "Local Burn Audit",
     "export_png": "Export PNG",
     "export_svg": "SVG",
     "exporting_card": "Exporting…",
@@ -304,7 +306,11 @@
     "share_preview_loading": "Rendering redacted card…",
     "share_privacy_note": "100% local & redacted — strips paths, repo names, usernames, and session UUIDs.",
     "toast_share_png_ok": "Exported redacted 2x PNG share card (zero paths/UUIDs)",
-    "toast_share_svg_ok": "Exported redacted SVG share card (zero paths/UUIDs)"
+    "toast_share_svg_ok": "Exported redacted SVG share card (zero paths/UUIDs)",
+    "audit_details": "Details ▾",
+    "audit_hide": "Hide details ▴",
+    "audit_summary_ttl": "Cache cliff {{seconds}}s",
+    "audit_summary_switch": "−{{percent}}% on switches"
   },
   "update": {
     "pill_badge": "↑ v{{version}}",
@@ -425,7 +431,12 @@
     "orchestrator_badge": "Orchestrator",
     "alert_critical_tag": "Critical",
     "alert_warning_tag": "Warning",
-    "alert_more": "+{{count}} more"
+    "alert_more": "+{{count}} more",
+    "pet_patrol": "Desktop patrol",
+    "pet_demo": "Preview actions",
+    "pet_open_deck": "Open Hyper Deck",
+    "pet_left": "Run left",
+    "pet_right": "Run right"
   },
   "alerts": {
     "orchestrator_badge": "Orchestrator",
@@ -454,7 +465,7 @@
     "copy_compact_btn": "Copy /compact"
   },
   "deck": {
-    "pet_controls": "Burn Pet & Pet Packs",
+    "pet_controls": "Burn Pet",
     "pet_pack": "Pack",
     "pet_size": "Size",
     "pet_flavor": "Mode",
@@ -505,6 +516,11 @@
     "copied": "Image copied",
     "copy_saved": "Clipboard unavailable. PNG saved to {{path}}",
     "saved": "Saved to {{path}}",
-    "reveal": "Reveal in Finder"
+    "reveal": "Reveal in Finder",
+    "quota_details": "Runway details",
+    "quota_link": "Quota & Runway →",
+    "expand": "Expand ▾",
+    "collapse": "Collapse ▴",
+    "dismiss": "Dismiss ✕"
   }
 }
