@@ -1085,6 +1085,7 @@ pub fn evaluate_live_quota_alerts(
             } else {
                 "warning"
             };
+            let uncached_k = format!("{:.1}", p.zero_cache_input_tokens as f64 / 1000.0);
             alerts.push(QuotaAlert {
                 code: "zero_cache_streak".to_string(),
                 severity: severity.to_string(),
@@ -1093,9 +1094,8 @@ pub fn evaluate_live_quota_alerts(
                     p.zero_cache_streak
                 ),
                 detail: format!(
-                    "{} consecutive turns ran with 0 cache_read_tokens ({:.1}k uncached input).",
-                    p.zero_cache_streak,
-                    p.zero_cache_input_tokens as f64 / 1000.0
+                    "{} consecutive turns ran with 0 cache_read_tokens ({}k uncached input).",
+                    p.zero_cache_streak, uncached_k
                 ),
                 action_hint: Some(
                     "Keep turns inside prompt-cache TTL, avoid mid-session model or prompt churn, or run /compact if cache fails to warm."
@@ -1103,6 +1103,10 @@ pub fn evaluate_live_quota_alerts(
                 ),
                 session_id: Some(p.conversation_id.clone()),
                 metric_value: Some(f64::from(p.zero_cache_streak)),
+                params: Some(serde_json::json!({
+                    "streak": p.zero_cache_streak,
+                    "uncached_k": uncached_k,
+                })),
             });
         }
 
@@ -1124,6 +1128,9 @@ pub fn evaluate_live_quota_alerts(
                 action_hint: Some(FOUR_X_AGENT_REMEDIATION_HINT.to_string()),
                 session_id: Some(p.conversation_id.clone()),
                 metric_value: Some(4.0),
+                params: Some(serde_json::json!({
+                    "evidence": evidence,
+                })),
             });
         }
     }
@@ -1166,18 +1173,19 @@ pub fn evaluate_live_quota_alerts(
         } else {
             "warning"
         };
+        let drop_str = format!("{:.1}", accidental_drop_pct);
+        let uncached_int = format!("{:.0}", accidental_uncached as f64 / 1000.0);
+        let uncached_1dp = format!("{:.1}", accidental_uncached as f64 / 1000.0);
         alerts.push(QuotaAlert {
             code: "split_cache_drop".to_string(),
             severity: severity.to_string(),
             title: format!(
-                "Split-cache drop -{:.1}pp ({:.0}k uncached)",
-                accidental_drop_pct,
-                accidental_uncached as f64 / 1000.0
+                "Split-cache drop -{}pp ({}k uncached)",
+                drop_str, uncached_int
             ),
             detail: format!(
-                "{} non-orchestrator model switch or cold subagent handoff(s) triggered {:.1}k uncached prefill tokens.",
-                accidental_count,
-                accidental_uncached as f64 / 1000.0
+                "{} non-orchestrator model switch or cold subagent handoff(s) triggered {}k uncached prefill tokens.",
+                accidental_count, uncached_1dp
             ),
             action_hint: Some(
                 "Avoid mid-session cross-family model switches; keep one model family warm per thread or use Orchestrator mode."
@@ -1185,16 +1193,27 @@ pub fn evaluate_live_quota_alerts(
             ),
             session_id: selected_id.clone(),
             metric_value: Some(accidental_drop_pct),
+            params: Some(serde_json::json!({
+                "drop_pct": drop_str,
+                "uncached_k_int": uncached_int,
+                "uncached_k": uncached_1dp,
+                "count": accidental_count,
+            })),
         });
     }
 
     // 4. Orchestrator awareness (informational — never a false-positive split-cache alarm)
     if orchestrator_active {
-        let ev_note = pulse
+        let raw_ev = pulse
             .and_then(|p| p.orchestrator_evidence.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| format!(" ({})", s))
-            .unwrap_or_default();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let ev_note = if raw_ev.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", raw_ev)
+        };
         alerts.push(QuotaAlert {
             code: "orchestrator_active".to_string(),
             severity: "info".to_string(),
@@ -1206,30 +1225,39 @@ pub fn evaluate_live_quota_alerts(
             action_hint: None,
             session_id: selected_id.clone(),
             metric_value: None,
+            params: Some(serde_json::json!({
+                "evidence": raw_ev,
+            })),
         });
     }
 
-    // 5. Banked Quota Reset awareness (< 20% reported remaining, matching agy v1.5.18+)
+    // 5. Low quota & Banked Quota Reset threshold awareness (< 20% reported remaining, agy v1.5.20+)
     let effective_quota_pct = pulse
         .and_then(|p| p.quota_remaining_pct)
         .or(cached_cli_quota_pct);
     if let Some(pct) = effective_quota_pct {
         if pct.is_finite() && (0.0..BANKED_RESET_QUOTA_THRESHOLD_PCT).contains(&pct) {
             let rounded = (pct * 10.0).round() / 10.0;
+            let rem_int = format!("{:.0}", rounded);
+            let rem_1dp = format!("{:.1}", rounded);
             alerts.push(QuotaAlert {
                 code: "banked_reset_ready".to_string(),
                 severity: "info".to_string(),
-                title: format!("Banked Quota Reset ready ({:.0}% remaining)", rounded),
+                title: format!("Low quota ({}% remaining)", rem_int),
                 detail: format!(
-                    "Reported quota remaining is {:.1}% (<20%); Antigravity v1.5.18+ Banked Quota Reset is eligible when needed.",
-                    rounded
+                    "Reported quota remaining is {}% (<20%). If your Google account holds a Banked Quota Reset voucher, you can claim it in agy CLI (v1.5.20+) via /usage; otherwise wait for the scheduled refresh.",
+                    rem_1dp
                 ),
                 action_hint: Some(
-                    "Use Antigravity Banked Quota Reset when ready, or shift routine work to a lighter tier to preserve burst quota."
+                    "Run /usage in agy CLI to check Banked Resets, or shift routine work to a lighter tier to preserve burst quota."
                         .to_string(),
                 ),
                 session_id: selected_id,
                 metric_value: Some(rounded),
+                params: Some(serde_json::json!({
+                    "remaining_pct": rem_int,
+                    "remaining_pct_1dp": rem_1dp,
+                })),
             });
         }
     }

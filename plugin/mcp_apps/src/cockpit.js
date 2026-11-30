@@ -56,9 +56,23 @@ const I18N = {
     ttlDefault: "default",
     alertCodeZeroCache: "Quota Bleed",
     alertCode4xRisk: "4x Agent Risk",
-    alertCodeBankedReset: "<20% Banked Reset",
+    alertCodeBankedReset: "<20% Low Quota",
     alertCodeSplitDrop: "Split Drop",
     alertCodeOrchestrator: "Orchestrator",
+    alertTitle_zero_cache_streak: "Cold cache streak ({streak} turns · 0 cache read)",
+    alertDetail_zero_cache_streak: "{streak} consecutive turns ran with 0 cache_read_tokens ({uncached_k}k uncached input).",
+    alertHint_zero_cache_streak: "Keep turns inside prompt-cache TTL, avoid mid-session model churn, or run /compact.",
+    alertTitle_four_x_agent_risk: "Custom agent 4x quota multiplier risk",
+    alertDetail_four_x_agent_risk: "Detected non-default agent invocation ({evidence}) which may incur a 4x quota multiplier in agy CLI v1.5.17+.",
+    alertHint_four_x_agent_risk: "Prefer the default agent with AGENTS.md and skills to stay at 1x quota.",
+    alertTitle_split_cache_drop: "Split-cache drop -{drop_pct}pp ({uncached_k_int}k uncached)",
+    alertDetail_split_cache_drop: "{count} non-orchestrator model switch or cold subagent handoff(s) triggered {uncached_k}k uncached tokens.",
+    alertHint_split_cache_drop: "Avoid mid-session cross-family model switches; keep one model family warm or use Orchestrator mode.",
+    alertTitle_orchestrator_active: "Orchestrator mode active",
+    alertDetail_orchestrator_active: "Intentional planner + Hydrogen executor delegation detected; excluded from split-cache alarms.",
+    alertTitle_banked_reset_ready: "Low quota ({remaining_pct}% remaining)",
+    alertDetail_banked_reset_ready: "Reported quota remaining is {remaining_pct_1dp}% (<20%). If your account holds a Banked Reset voucher, claim it via agy /usage; otherwise wait for scheduled refresh.",
+    alertHint_banked_reset_ready: "Run /usage in agy CLI to check Banked Resets, or shift routine work to a lighter tier.",
     radarHeading: "Live Radar",
     radarWorking: "working",
     radarWaiting: "waiting",
@@ -129,9 +143,23 @@ const I18N = {
     ttlDefault: "默认",
     alertCodeZeroCache: "零缓存连击",
     alertCode4xRisk: "4× 额度风险",
-    alertCodeBankedReset: "<20% 储备可重置",
+    alertCodeBankedReset: "<20% 低额度提醒",
     alertCodeSplitDrop: "切换掉率",
     alertCodeOrchestrator: "编排协作",
+    alertTitle_zero_cache_streak: "连续冷缓存（{streak} 轮 · 0 命中）",
+    alertDetail_zero_cache_streak: "连续 {streak} 轮未命中 Prompt 缓存（累计 {uncached_k}k 未缓存输入）。",
+    alertHint_zero_cache_streak: "尽量在缓存保鲜窗内继续对话，避免中途切模型；若持续无法预热请执行 /compact。",
+    alertTitle_four_x_agent_risk: "自定义 Agent 触发 4× 额度消耗风险",
+    alertDetail_four_x_agent_risk: "检测到非默认 Agent 调用（{evidence}），在 agy CLI v1.5.17+ 下可能按 4 倍额度计费。",
+    alertHint_four_x_agent_risk: "建议优先使用默认 Agent 搭配 AGENTS.md 与 Skills，保持 1× 费率。",
+    alertTitle_split_cache_drop: "跨模型/子代理缓存骤降 -{drop_pct}pp（{uncached_k_int}k 未命中）",
+    alertDetail_split_cache_drop: "{count} 次非编排跨模型切换或冷子代理交接，额外产生了 {uncached_k}k 未缓存输入。",
+    alertHint_split_cache_drop: "避免单会话中途跨模型族切换；建议固定模型族或开启官方编排模式（Orchestrator）。",
+    alertTitle_orchestrator_active: "编排模式运行中",
+    alertDetail_orchestrator_active: "检测到规划模型 + Hydrogen 执行模型的正常多模型编排，已排除出缓存分裂告警。",
+    alertTitle_banked_reset_ready: "当前额度偏低（剩余 {remaining_pct}%）",
+    alertDetail_banked_reset_ready: "系统报告剩余额度 {remaining_pct_1dp}%（低于 20% 阈值）。若账号有 Google 发放的储备重置券，可在 agy CLI（v1.5.20+）运行 /usage 手动回满；否则需等待周期自动刷新。",
+    alertHint_banked_reset_ready: "可在终端运行 agy 后输入 /usage 查看储备重置，或将常规任务切至轻量档位。",
     radarHeading: "实时雷达",
     radarWorking: "运行中",
     radarWaiting: "待确认",
@@ -587,6 +615,52 @@ function mapAlertBadge(code) {
   }
 }
 
+function localizeQuotaAlert(al) {
+  const code = String(al?.code || "").toLowerCase();
+  const badgeText = mapAlertBadge(code);
+  const p = al?.params && typeof al.params === "object" ? { ...al.params } : {};
+  if (code === "zero_cache_streak") {
+    if (p.streak == null && al?.metric_value != null) p.streak = Math.round(al.metric_value);
+    if (p.uncached_k == null) {
+      const m = /\(([\d.]+)k\s+uncached/i.exec(String(al?.detail || ""));
+      if (m) p.uncached_k = m[1];
+    }
+  } else if (code === "split_cache_drop") {
+    if (p.drop_pct == null && al?.metric_value != null) p.drop_pct = Number(al.metric_value).toFixed(1);
+    if (p.uncached_k_int == null) {
+      const m = /\(([\d.]+)k\s+uncached/i.exec(String(al?.title || ""));
+      if (m) p.uncached_k_int = m[1];
+    }
+    if (p.count == null || p.uncached_k == null) {
+      const m = /^(\d+)\s+.*triggered\s+([\d.]+)k/i.exec(String(al?.detail || ""));
+      if (m) {
+        if (p.count == null) p.count = m[1];
+        if (p.uncached_k == null) p.uncached_k = m[2];
+      }
+    }
+  } else if (code === "four_x_agent_risk" && p.evidence == null) {
+    const m = /\(([^)]+)\)/.exec(String(al?.detail || ""));
+    p.evidence = m ? m[1] : "custom agent";
+  } else if (code === "banked_reset_ready") {
+    const mv = al?.metric_value != null ? Number(al.metric_value) : null;
+    if (p.remaining_pct == null && mv != null) p.remaining_pct = Math.round(mv);
+    if (p.remaining_pct_1dp == null && mv != null) p.remaining_pct_1dp = mv.toFixed(1);
+  }
+  const fmt = (key, fallback) => {
+    const dict = I18N[state.lang] || I18N.en;
+    const tpl = dict[key];
+    if (!tpl) return fallback || "";
+    const out = tpl.replace(/\{(\w+)\}/g, (orig, k) => (p[k] != null ? String(p[k]) : orig));
+    return /\{\w+\}/.test(out) ? fallback || "" : out;
+  };
+  return {
+    badgeText,
+    title: fmt(`alertTitle_${code}`, al?.title || badgeText),
+    detail: fmt(`alertDetail_${code}`, al?.detail || ""),
+    hint: al?.action_hint || code === "banked_reset_ready" ? fmt(`alertHint_${code}`, al?.action_hint || "") : "",
+  };
+}
+
 function mapSeverityPillCls(severity, code) {
   const s = String(severity || "info").toLowerCase();
   if (s === "critical") return "err";
@@ -685,17 +759,17 @@ function render() {
           .map((al) => {
             const sev = String(al?.severity || "info").toLowerCase();
             const pillCls = mapSeverityPillCls(sev, al?.code);
-            const badgeText = mapAlertBadge(al?.code);
+            const loc = localizeQuotaAlert(al);
             const showCompactQuick = al?.code === "zero_cache_streak" && hasMessageCap();
             return `
               <div class="alert-row ${escapeHtml(sev)}" data-alert-code="${escapeHtml(al?.code || "")}">
                 <div class="alert-copy">
                   <div class="alert-head">
-                    <span class="status-pill ${pillCls}">${escapeHtml(badgeText)}</span>
-                    <span>${escapeHtml(al?.title || badgeText)}</span>
+                    <span class="status-pill ${pillCls}">${escapeHtml(loc.badgeText)}</span>
+                    <span>${escapeHtml(loc.title)}</span>
                   </div>
-                  ${al?.detail ? `<span class="alert-detail">${escapeHtml(al.detail)}</span>` : ""}
-                  ${al?.action_hint ? `<span class="alert-hint">${escapeHtml(al.action_hint)}</span>` : ""}
+                  ${loc.detail ? `<span class="alert-detail">${escapeHtml(loc.detail)}</span>` : ""}
+                  ${loc.hint ? `<span class="alert-hint">${escapeHtml(loc.hint)}</span>` : ""}
                 </div>
                 ${
                   showCompactQuick

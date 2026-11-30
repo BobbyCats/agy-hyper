@@ -380,6 +380,8 @@ pub struct QuotaAlert {
     pub session_id: Option<String>,
     #[serde(default)]
     pub metric_value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

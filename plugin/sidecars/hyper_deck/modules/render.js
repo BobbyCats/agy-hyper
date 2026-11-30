@@ -1036,6 +1036,54 @@
       return translated === key ? t('alerts.code_default') : translated;
     };
 
+    const localizeAlert = (al) => {
+      const code = String(al?.code || '').toLowerCase();
+      const rawParams = al?.params && typeof al.params === 'object' ? { ...al.params } : {};
+      // Backwards-compatible fallback when older daemons omit `params`
+      if (code === 'zero_cache_streak') {
+        if (rawParams.streak == null && al?.metric_value != null) rawParams.streak = Math.round(al.metric_value);
+        if (rawParams.uncached_k == null) {
+          const m = /\(([\d.]+)k\s+uncached/i.exec(String(al?.detail || ''));
+          if (m) rawParams.uncached_k = m[1];
+        }
+      } else if (code === 'split_cache_drop') {
+        if (rawParams.drop_pct == null && al?.metric_value != null) rawParams.drop_pct = Number(al.metric_value).toFixed(1);
+        if (rawParams.uncached_k_int == null) {
+          const m = /\(([\d.]+)k\s+uncached/i.exec(String(al?.title || ''));
+          if (m) rawParams.uncached_k_int = m[1];
+        }
+        if (rawParams.count == null || rawParams.uncached_k == null) {
+          const m = /^(\d+)\s+.*triggered\s+([\d.]+)k/i.exec(String(al?.detail || ''));
+          if (m) {
+            if (rawParams.count == null) rawParams.count = m[1];
+            if (rawParams.uncached_k == null) rawParams.uncached_k = m[2];
+          }
+        }
+      } else if (code === 'four_x_agent_risk' && rawParams.evidence == null) {
+        const m = /\(([^)]+)\)/.exec(String(al?.detail || ''));
+        rawParams.evidence = m ? m[1] : 'custom agent';
+      } else if (code === 'banked_reset_ready') {
+        const mv = al?.metric_value != null ? Number(al.metric_value) : null;
+        if (rawParams.remaining_pct == null && mv != null) rawParams.remaining_pct = Math.round(mv);
+        if (rawParams.remaining_pct_1dp == null && mv != null) rawParams.remaining_pct_1dp = mv.toFixed(1);
+      }
+
+      const tryKey = (prefix, fallback) => {
+        const key = `alerts.${prefix}_${code}`;
+        const tr = t(key, rawParams);
+        if (!tr || tr === key || /\{\{[^}]+\}\}/.test(tr)) return fallback || '';
+        return tr;
+      };
+
+      const badge = badgeForCode(code);
+      return {
+        badge,
+        title: tryKey('title', al?.title || badge),
+        detail: tryKey('detail', al?.detail || ''),
+        hint: al?.action_hint || code === 'banked_reset_ready' ? tryKey('hint', al?.action_hint || '') : '',
+      };
+    };
+
     strip.classList.remove('hidden');
     strip.innerHTML = visible
       .slice(0, 4)
@@ -1043,7 +1091,7 @@
         const sev = String(al?.severity || 'info').toLowerCase();
         const cls = sev === 'critical' ? 'err' : sev === 'warning' ? 'warn' : 'info';
         const code = String(al?.code || '').toLowerCase();
-        const badge = badgeForCode(code);
+        const loc = localizeAlert(al);
         const actionBtn =
           code === 'zero_cache_streak'
             ? `<button type="button" class="btn-ghost btn-xs" data-alert-copy-compact="1">${escapeHtml(t('alerts.copy_compact_btn'))}</button>`
@@ -1052,11 +1100,11 @@
           <div class="quota-alert-row ${cls}">
             <div class="quota-alert-copy">
               <div class="quota-alert-head">
-                <span class="status-pill ${cls}">${escapeHtml(badge)}</span>
-                <span class="quota-alert-title">${escapeHtml(al?.title || badge)}</span>
+                <span class="status-pill ${cls}">${escapeHtml(loc.badge)}</span>
+                <span class="quota-alert-title">${escapeHtml(loc.title)}</span>
               </div>
-              ${al?.detail ? `<span class="quota-alert-detail">${escapeHtml(al.detail)}</span>` : ''}
-              ${al?.action_hint ? `<span class="quota-alert-hint">${escapeHtml(al.action_hint)}</span>` : ''}
+              ${loc.detail ? `<span class="quota-alert-detail">${escapeHtml(loc.detail)}</span>` : ''}
+              ${loc.hint ? `<span class="quota-alert-hint">${escapeHtml(loc.hint)}</span>` : ''}
             </div>
             ${actionBtn}
           </div>`;

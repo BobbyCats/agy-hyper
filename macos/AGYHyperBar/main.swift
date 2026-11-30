@@ -5,6 +5,24 @@ import SwiftUI
 
 // MARK: - Daemon JSON Contracts
 
+struct AnyScalarString: Decodable, Equatable {
+    let value: String
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) {
+            self.value = s
+        } else if let i = try? c.decode(Int.self) {
+            self.value = String(i)
+        } else if let d = try? c.decode(Double.self) {
+            self.value = String(d)
+        } else if let b = try? c.decode(Bool.self) {
+            self.value = b ? "true" : "false"
+        } else {
+            self.value = ""
+        }
+    }
+}
+
 struct QuotaAlertItem: Decodable, Identifiable, Equatable {
     let code: String
     let severity: String
@@ -13,6 +31,7 @@ struct QuotaAlertItem: Decodable, Identifiable, Equatable {
     let action_hint: String?
     let session_id: String?
     let metric_value: Double?
+    let params: [String: String]
 
     var id: String { "\(code)-\(session_id ?? title)" }
 
@@ -22,7 +41,7 @@ struct QuotaAlertItem: Decodable, Identifiable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case code, severity, title, detail, action_hint, session_id, metric_value
+        case code, severity, title, detail, action_hint, session_id, metric_value, params
     }
 
     init(
@@ -32,7 +51,8 @@ struct QuotaAlertItem: Decodable, Identifiable, Equatable {
         detail: String,
         action_hint: String? = nil,
         session_id: String? = nil,
-        metric_value: Double? = nil
+        metric_value: Double? = nil,
+        params: [String: String] = [:]
     ) {
         self.code = code
         self.severity = severity
@@ -41,6 +61,7 @@ struct QuotaAlertItem: Decodable, Identifiable, Equatable {
         self.action_hint = action_hint
         self.session_id = session_id
         self.metric_value = metric_value
+        self.params = params
     }
 
     init(from decoder: Decoder) throws {
@@ -52,6 +73,11 @@ struct QuotaAlertItem: Decodable, Identifiable, Equatable {
         self.action_hint = try? c.decodeIfPresent(String.self, forKey: .action_hint)
         self.session_id = try? c.decodeIfPresent(String.self, forKey: .session_id)
         self.metric_value = try? c.decodeIfPresent(Double.self, forKey: .metric_value)
+        if let raw = try? c.decodeIfPresent([String: AnyScalarString].self, forKey: .params) {
+            self.params = raw.mapValues(\.value)
+        } else {
+            self.params = [:]
+        }
     }
 }
 
@@ -752,8 +778,21 @@ struct QuotaAlertBannerView: View {
             let tint = isCritical ? RadarPalette.color(for: "stalled") : RadarPalette.color(for: "waiting")
             let tagText = isCritical ? store.t("menubar.alert_critical_tag") : store.t("menubar.alert_warning_tag")
             let extraCount = max(0, alerts.count - 1)
-            let headline = primary.title.isEmpty ? primary.code : primary.title
-            let subline = primary.action_hint?.isEmpty == false ? (primary.action_hint ?? "") : primary.detail
+            let codeKey = primary.code.lowercased()
+            let tTitleKey = "alerts.title_\(codeKey)"
+            let tTitle = store.t(tTitleKey, primary.params)
+            let headline = (tTitle != tTitleKey && !tTitle.contains("{{"))
+                ? tTitle
+                : (primary.title.isEmpty ? primary.code : primary.title)
+            let tHintKey = "alerts.hint_\(codeKey)"
+            let tHint = store.t(tHintKey, primary.params)
+            let tDetailKey = "alerts.detail_\(codeKey)"
+            let tDetail = store.t(tDetailKey, primary.params)
+            let subline: String = (tHint != tHintKey && !tHint.contains("{{"))
+                ? tHint
+                : ((tDetail != tDetailKey && !tDetail.contains("{{"))
+                    ? tDetail
+                    : (primary.action_hint?.isEmpty == false ? (primary.action_hint ?? "") : primary.detail))
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 6) {
