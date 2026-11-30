@@ -602,7 +602,7 @@ async function testTxDiff(js) {
 
 function sampleCockpitAbnormal() {
   return {
-    version: "0.6.1",
+    version: "0.6.2",
     profile: "balanced",
     workspace: "/workspace/agy-hyper",
     orchestrator_active: true,
@@ -683,7 +683,7 @@ function sampleCockpitAbnormal() {
 
 function sampleCockpitHealthy() {
   return {
-    version: "0.6.1",
+    version: "0.6.2",
     profile: "balanced",
     workspace: "/workspace/agy-hyper",
     orchestrator_active: false,

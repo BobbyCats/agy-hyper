@@ -1,7 +1,7 @@
 {
   "name": "agy-hyper",
   "displayName": "AGY Hyper",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Zero-dependency Rust acceleration engine, crash-safe WAL atomic edits, Tree-sitter semantic packing, live cross-client session radar, and native telemetry cockpit for Antigravity.",
   "logo": "assets/logo.svg",
   "author": {

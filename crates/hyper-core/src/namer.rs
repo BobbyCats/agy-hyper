@@ -223,6 +223,9 @@ fn path_matches_prefix(path: &str, prefix: &str) -> bool {
     if p == pref {
         return true;
     }
+    if pref.ends_with(['-', '_']) {
+        return p.starts_with(pref);
+    }
     p.strip_prefix(pref)
         .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
 }
@@ -409,23 +412,34 @@ fn is_pid_alive(pid: i32) -> bool {
 
 /// Zero-subprocess `<0.1ms` discovery of Antigravity's running Language Server via `daemon/hub_*.json`.
 pub fn discover_local_ls() -> Option<LsEndpoint> {
+    discover_all_local_ls().into_iter().next()
+}
+
+pub fn discover_all_local_ls() -> Vec<LsEndpoint> {
     if let Ok(custom_dir) = std::env::var("AGY_HYPER_HUB_DIR") {
         if !custom_dir.trim().is_empty() {
-            return discover_local_ls_in(Path::new(custom_dir.trim()));
+            return discover_all_local_ls_in(Path::new(custom_dir.trim()));
         }
     }
-    let home = dirs::home_dir()?;
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
     for product in ["antigravity", "antigravity-ide"] {
         let dir = home.join(".gemini").join(product).join("daemon");
-        if let Some(ep) = discover_local_ls_in(&dir) {
-            return Some(ep);
-        }
+        out.extend(discover_all_local_ls_in(&dir));
     }
-    None
+    out
 }
 
 pub fn discover_local_ls_in(daemon_dir: &Path) -> Option<LsEndpoint> {
-    let entries = fs::read_dir(daemon_dir).ok()?;
+    discover_all_local_ls_in(daemon_dir).into_iter().next()
+}
+
+pub fn discover_all_local_ls_in(daemon_dir: &Path) -> Vec<LsEndpoint> {
+    let Ok(entries) = fs::read_dir(daemon_dir) else {
+        return Vec::new();
+    };
     let mut candidates: Vec<(SystemTime, LsEndpoint)> = Vec::new();
     for entry in entries.flatten().take(128) {
         let p = entry.path();
@@ -467,7 +481,7 @@ pub fn discover_local_ls_in(daemon_dir: &Path) -> Option<LsEndpoint> {
         ));
     }
     candidates.sort_by_key(|(mt, _)| std::cmp::Reverse(*mt));
-    candidates.into_iter().next().map(|(_, ep)| ep)
+    candidates.into_iter().map(|(_, ep)| ep).collect()
 }
 
 fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
@@ -871,7 +885,7 @@ fn extract_clean_user_request(raw: &str) -> Option<String> {
 
 fn looks_like_uuid_str(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 36
+    if b.len() == 36
         && b[8] == b'-'
         && b[13] == b'-'
         && b[18] == b'-'
@@ -879,6 +893,14 @@ fn looks_like_uuid_str(s: &str) -> bool {
         && b.iter()
             .enumerate()
             .all(|(i, c)| matches!(i, 8 | 13 | 18 | 23) || c.is_ascii_hexdigit())
+    {
+        return true;
+    }
+    // Also catch truncated UUID prefixes like `64fe8745-73f`
+    b.len() >= 11
+        && b[8] == b'-'
+        && b.iter()
+            .all(|c| c.is_ascii_hexdigit() || *c == b'-')
 }
 
 pub fn is_trivial_warmup_text(text: &str) -> bool {
@@ -1129,6 +1151,14 @@ pub fn normalize_and_validate_candidate(
     let raw_right = parts[1].trim();
     if raw_left.is_empty() || raw_right.is_empty() {
         return Err("empty object or goal around '｜'");
+    }
+
+    let obj_tail = raw_left
+        .split_once('·')
+        .map(|(_, r)| r.trim())
+        .unwrap_or(raw_left);
+    if looks_like_uuid_str(obj_tail) {
+        return Err("object segment must not be a raw UUID or conversation ID");
     }
 
     let left = if let Some(pref) = expected_prefix.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1815,7 +1845,480 @@ pub fn discover_unmanaged_recent_agy_sessions(limit: usize) -> Vec<(String, Vec<
         }
         results.push((cid.to_string(), ws));
     }
+    if results.len() < cap {
+        let codex_rem = (cap - results.len()).max(4);
+        results.extend(discover_unmanaged_recent_codex_sessions(codex_rem));
+    }
     results
+}
+
+fn resolve_codex_state_db_path() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("AGY_HYPER_CODEX_DB") {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let home = dirs::home_dir()?;
+    let p = home.join(".codex").join("state_5.sqlite");
+    p.is_file().then_some(p)
+}
+
+fn resolve_codex_bin() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("AGY_HYPER_CODEX_BIN") {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let bin_name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            let cand = dir.join(bin_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in [".local/bin/codex", ".cargo/bin/codex"] {
+            let cand = home.join(rel);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    for sys in [
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        "/Applications/Codex.app/Contents/Resources/codex",
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex",
+    ] {
+        let cand = PathBuf::from(sys);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Fast read-only scan of recent interactive Codex Desktop threads (`source == 'vscode'`) whose
+/// `name` does not yet conform to `<Emoji> ...｜...` (or is missing its registry `<Prefix>·` code).
+pub fn discover_unmanaged_recent_codex_sessions(limit: usize) -> Vec<(String, Vec<String>)> {
+    let Some(db_path) = resolve_codex_state_db_path() else {
+        return Vec::new();
+    };
+    if resolve_codex_bin().is_none() {
+        return Vec::new();
+    }
+    let cap = limit.clamp(1, 32);
+    let sql = format!(
+        "SELECT id, replace(replace(coalesce(name, ''), char(9), ' '), char(10), ' '), replace(coalesce(cwd, ''), char(9), ' '), replace(replace(substr(coalesce(nullif(trim(first_user_message), ''), nullif(trim(preview), ''), ''), 1, 240), char(9), ' '), char(10), ' ') FROM threads WHERE archived = 0 AND attached_thread_parent_id IS NULL AND source = 'vscode' ORDER BY updated_at DESC LIMIT {};",
+        cap * 3
+    );
+    let Some(stdout) = run_sqlite_readonly_tsv(&db_path, &sql, NAMER_SQLITE_TIMEOUT_MS) else {
+        return Vec::new();
+    };
+    let titles_dir = HyperConfig::session_titles_dir();
+    let registry = load_session_registry();
+    let home = dirs::home_dir();
+    let mut results = Vec::new();
+    for line in stdout.lines() {
+        if results.len() >= cap {
+            break;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let Some(tid) = sanitize_id(cols[0].trim()) else {
+            continue;
+        };
+        let cur_name = cols[1].trim();
+        let cwd = cols[2].trim();
+        let preview = cols[3].trim();
+        if preview.is_empty() && cur_name.is_empty() {
+            continue;
+        }
+        let ws: Vec<String> = if cwd.is_empty() {
+            Vec::new()
+        } else {
+            vec![cwd.to_string()]
+        };
+        let identity = resolve_session_identity(
+            registry.as_ref(),
+            &ws,
+            &format!("{}\n{}", cur_name, preview),
+            "",
+            home.as_deref(),
+        );
+        if !cur_name.is_empty()
+            && normalize_and_validate_candidate(cur_name, identity.prefix.as_deref())
+                .is_ok_and(|norm| norm == cur_name)
+        {
+            continue;
+        }
+        let state_key = format!("codex_{}", tid);
+        let st = load_title_state(&titles_dir, &state_key);
+        if st.locked_manual {
+            continue;
+        }
+        if !st.last_auto_title.is_empty() && !cur_name.is_empty() && cur_name != st.last_auto_title {
+            continue;
+        }
+        results.push((format!("codex:{}", tid), ws));
+    }
+    results
+}
+
+fn apply_codex_thread_name_preserving_ts(
+    codex_bin: &Path,
+    db_path: &Path,
+    tid: &str,
+    new_title: &str,
+) -> Result<()> {
+    let snap_sql = format!(
+        "SELECT coalesce(updated_at, 0), coalesce(updated_at_ms, 0), coalesce(recency_at, 0), coalesce(recency_at_ms, 0) FROM threads WHERE id = '{}' LIMIT 1;",
+        tid
+    );
+    let snap_row = run_sqlite_readonly_tsv(db_path, &snap_sql, NAMER_SQLITE_TIMEOUT_MS);
+
+    let init_line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"vscode","title":"AGY Hyper Namer","version":"0.6.2"},"capabilities":{"experimentalApi":true}}}"#;
+    let inited_line = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#;
+    let set_line = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "thread/name/set",
+        "params": {
+            "threadId": tid,
+            "name": new_title,
+        }
+    })
+    .to_string();
+
+    let mut child = Command::new(codex_bin)
+        .arg("app-server")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("spawn {} app-server", codex_bin.display()))?;
+
+    // Hold `stdin_opt` open until after reading the JSON-RPC response (`EOF` on stdin causes
+    // `codex app-server` to exit before emitting the `thread/name/set` response).
+    let mut stdin_opt = child.stdin.take();
+    if let Some(stdin) = stdin_opt.as_mut() {
+        let payload = format!("{}\n{}\n{}\n", init_line, inited_line, set_line);
+        let _ = stdin.write_all(payload.as_bytes());
+        let _ = stdin.flush();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut rpc_ok = false;
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        while Instant::now() < deadline {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                        if val.get("id").and_then(Value::as_i64) == Some(2) {
+                            rpc_ok = val.get("error").is_none_or(Value::is_null);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    drop(stdin_opt);
+    let _ = child.kill();
+    let _ = child.wait();
+    if !rpc_ok {
+        // Fallback for threads not currently loaded in `app-server` memory: write directly to SQLite
+        let esc_title = new_title.replace('\'', "''");
+        let fallback_sql = format!(
+            "UPDATE threads SET name = '{}' WHERE id = '{}';",
+            esc_title, tid
+        );
+        if !run_sqlite_write_bounded(db_path, &fallback_sql, 1_500) {
+            return Err(anyhow!("codex thread rename failed for {}", tid));
+        }
+    }
+
+    // Restore original sort timestamps so renaming idle Codex threads never scrambles sidebar order
+    if let Some(raw_snap) = snap_row {
+        if let Some(first_line) = raw_snap.lines().next() {
+            let parts: Vec<&str> = first_line.split('\t').collect();
+            if parts.len() >= 4 {
+                let u = parts[0].trim().parse::<i64>().unwrap_or(0);
+                let ums = parts[1].trim().parse::<i64>().unwrap_or(0);
+                let r = parts[2].trim().parse::<i64>().unwrap_or(0);
+                let rms = parts[3].trim().parse::<i64>().unwrap_or(0);
+                if u > 0 {
+                    let restore_sql = format!(
+                        "UPDATE threads SET updated_at = {}, updated_at_ms = {}, recency_at = {}, recency_at_ms = {} WHERE id = '{}';",
+                        u, ums, r, rms, tid
+                    );
+                    let _ = run_sqlite_write_bounded(db_path, &restore_sql, 1_000);
+                }
+            }
+        }
+    }
+
+    // Keep ~/.codex/session_index.jsonl synchronized without bumping updated_at
+    if let Some(codex_dir) = db_path.parent() {
+        let idx_path = codex_dir.join("session_index.jsonl");
+        let mut preserved_ts: Option<String> = None;
+        let mut kept: Vec<String> = Vec::new();
+        if let Ok(raw_idx) = fs::read_to_string(&idx_path) {
+            for l in raw_idx.lines() {
+                let s = l.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if let Ok(obj) = serde_json::from_str::<Value>(s) {
+                    if obj.get("id").and_then(Value::as_str) == Some(tid) {
+                        if let Some(ts) = obj.get("updated_at").and_then(Value::as_str) {
+                            preserved_ts = Some(ts.to_string());
+                        }
+                        continue;
+                    }
+                }
+                kept.push(s.to_string());
+            }
+        }
+        let ts = preserved_ts.unwrap_or_else(|| "2026-01-01T00:00:00Z".to_string());
+        kept.push(
+            serde_json::json!({
+                "id": tid,
+                "thread_name": new_title,
+                "updated_at": ts,
+            })
+            .to_string(),
+        );
+        let tmp_idx = codex_dir.join(format!(".session_index.tmp.{}", std::process::id()));
+        if fs::write(&tmp_idx, format!("{}\n", kept.join("\n"))).is_ok() {
+            let _ = fs::rename(&tmp_idx, &idx_path);
+        }
+    }
+    Ok(())
+}
+
+fn process_codex_session_naming_with_options(
+    cfg: &HyperConfig,
+    raw_tid: &str,
+    workspace_hints: &[String],
+    force: bool,
+) -> Result<NamingOutcome> {
+    if !force && !cfg.session_naming.enabled {
+        return Ok(NamingOutcome::Skipped {
+            reason: "disabled".into(),
+        });
+    }
+    let Some(tid) = sanitize_id(raw_tid) else {
+        return Ok(NamingOutcome::Skipped {
+            reason: "invalid_id".into(),
+        });
+    };
+    let Some(db_path) = resolve_codex_state_db_path() else {
+        return Ok(NamingOutcome::Skipped {
+            reason: "codex_db_missing".into(),
+        });
+    };
+    let Some(codex_bin) = resolve_codex_bin() else {
+        return Ok(NamingOutcome::Skipped {
+            reason: "codex_bin_missing".into(),
+        });
+    };
+
+    let sql = format!(
+        "SELECT source, coalesce(archived, 0), replace(coalesce(cwd, ''), char(9), ' '), replace(replace(coalesce(name, ''), char(9), ' '), char(10), ' '), replace(replace(substr(coalesce(first_user_message, ''), 1, 900), char(9), ' '), char(10), ' '), replace(replace(substr(coalesce(preview, ''), 1, 900), char(9), ' '), char(10), ' '), coalesce(created_at, 0) FROM threads WHERE id = '{}' AND attached_thread_parent_id IS NULL LIMIT 1;",
+        tid
+    );
+    let Some(row_out) = run_sqlite_readonly_tsv(&db_path, &sql, NAMER_SQLITE_TIMEOUT_MS) else {
+        return Ok(NamingOutcome::Skipped {
+            reason: "thread_not_found".into(),
+        });
+    };
+    let Some(first_line) = row_out.lines().next() else {
+        return Ok(NamingOutcome::Skipped {
+            reason: "thread_not_found".into(),
+        });
+    };
+    let cols: Vec<&str> = first_line.split('\t').collect();
+    if cols.len() < 7 {
+        return Ok(NamingOutcome::Skipped {
+            reason: "malformed_row".into(),
+        });
+    }
+    let source = cols[0].trim();
+    let archived = cols[1].trim().parse::<i64>().unwrap_or(0);
+    if source != "vscode" || archived != 0 {
+        return Ok(NamingOutcome::Skipped {
+            reason: "non_interactive_or_archived".into(),
+        });
+    }
+    let cwd = cols[2].trim();
+    let cur_name = cols[3].trim();
+    let first_u = cols[4].trim();
+    let preview = cols[5].trim();
+    let created_sec = cols[6].trim().parse::<i64>().unwrap_or(0);
+
+    let titles_dir = HyperConfig::session_titles_dir();
+    let state_key = format!("codex_{}", tid);
+    let mut state = load_title_state(&titles_dir, &state_key);
+    if force {
+        state.locked_manual = false;
+        state.lock_reason = None;
+        state.last_fingerprint.clear();
+    } else if state.locked_manual {
+        return Ok(NamingOutcome::LockedManual {
+            reason: state
+                .lock_reason
+                .unwrap_or_else(|| "locked_manual".into()),
+        });
+    } else if !state.last_auto_title.is_empty()
+        && !cur_name.is_empty()
+        && cur_name != state.last_auto_title
+    {
+        state.locked_manual = true;
+        state.lock_reason = Some("manual_title_override".into());
+        state.updated_at_ms = now_epoch_ms_u64();
+        let _ = save_title_state(&titles_dir, &state);
+        return Ok(NamingOutcome::LockedManual {
+            reason: "manual_title_override".into(),
+        });
+    }
+
+    let mut all_ws: Vec<String> = workspace_hints
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .collect();
+    if !cwd.is_empty() && !all_ws.iter().any(|w| w == cwd) {
+        all_ws.insert(0, cwd.to_string());
+    }
+
+    let raw_user = if !first_u.is_empty() { first_u } else { preview };
+    let clean_u = clean_fallback_tokens(raw_user);
+    if clean_u.is_empty() || is_trivial_warmup_text(&clean_u) {
+        return Ok(NamingOutcome::Skipped {
+            reason: "warmup_only".into(),
+        });
+    }
+
+    let registry = load_session_registry();
+    let home = dirs::home_dir();
+    let identity = resolve_session_identity(
+        registry.as_ref(),
+        &all_ws,
+        &format!("{}\n{}", cur_name, clean_u),
+        "",
+        home.as_deref(),
+    );
+
+    // Fast path: if `cur_name` already conforms to `<Emoji> ...｜...` and only lacks `<Prefix>·`, inject prefix deterministically without an LLM call!
+    if !force && !cur_name.is_empty() {
+        if let Ok(prefixed) = normalize_and_validate_candidate(cur_name, identity.prefix.as_deref()) {
+            if prefixed == cur_name {
+                state.conversation_id = state_key;
+                state.last_auto_title = cur_name.to_string();
+                state.updated_at_ms = now_epoch_ms_u64();
+                let _ = save_title_state(&titles_dir, &state);
+                return Ok(NamingOutcome::Kept {
+                    title: cur_name.to_string(),
+                    reason: "already_compliant".into(),
+                });
+            }
+            apply_codex_thread_name_preserving_ts(&codex_bin, &db_path, tid, &prefixed)?;
+            state.conversation_id = state_key;
+            state.last_auto_title = prefixed.clone();
+            state.updated_at_ms = now_epoch_ms_u64();
+            let _ = save_title_state(&titles_dir, &state);
+            return Ok(NamingOutcome::Renamed { title: prefixed });
+        }
+    }
+
+    let fp = sha256_hex(
+        format!(
+            "codex|{}|{}|{}",
+            identity.prefix.as_deref().unwrap_or(""),
+            clean_u,
+            preview
+        )
+        .as_bytes(),
+    );
+    if !force && !state.last_fingerprint.is_empty() && state.last_fingerprint == fp {
+        return Ok(NamingOutcome::Skipped {
+            reason: "unchanged_fingerprint".into(),
+        });
+    }
+
+    let synth_turns = vec![NamerTurn {
+        user_text: clean_u.clone(),
+        assistant_text: truncate_utf8_bytes(preview, 220).0.to_string(),
+        is_trivial_confirmation: false,
+        is_bare_handoff_without_reply: false,
+    }];
+    let prompt = build_namer_prompt(
+        cur_name,
+        identity.prefix.as_deref(),
+        &synth_turns,
+        &all_ws,
+        None,
+    );
+
+    let fallback = || {
+        synthesize_fallback_title(identity.prefix.as_deref(), &all_ws, &synth_turns)
+            .unwrap_or_else(|| "💬 任务处理｜待归档收口".to_string())
+    };
+    let candidate = match invoke_agy_namer_cli(&cfg.session_naming.model, &prompt) {
+        Ok((act, _)) if act == "keep" && validate_title_candidate(cur_name).is_ok() => {
+            cur_name.to_string()
+        }
+        Ok((_, raw_cand)) => normalize_and_validate_candidate(&raw_cand, identity.prefix.as_deref())
+            .unwrap_or_else(|_| fallback()),
+        Err(_) => fallback(),
+    };
+
+    // Deduplicate against active Codex thread names
+    let active_sql = format!(
+        "SELECT replace(replace(coalesce(name, ''), char(9), ' '), char(10), ' ') FROM threads WHERE archived = 0 AND source = 'vscode' AND id != '{}' AND coalesce(name, '') != '';",
+        tid
+    );
+    let mut active_names = HashSet::new();
+    if let Some(act_out) = run_sqlite_readonly_tsv(&db_path, &active_sql, NAMER_SQLITE_TIMEOUT_MS) {
+        for l in act_out.lines() {
+            let t = l.trim();
+            if !t.is_empty() {
+                active_names.insert(t.to_string());
+            }
+        }
+    }
+    let created_iso = if created_sec > 0 {
+        time::OffsetDateTime::from_unix_timestamp(created_sec)
+            .ok()
+            .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
+    } else {
+        None
+    };
+    let final_title =
+        disambiguate_duplicate_title(&candidate, &active_names, created_iso.as_deref());
+
+    if final_title != cur_name {
+        apply_codex_thread_name_preserving_ts(&codex_bin, &db_path, tid, &final_title)?;
+    }
+
+    state.conversation_id = state_key;
+    state.last_auto_title = final_title.clone();
+    state.last_fingerprint = fp;
+    state.updated_at_ms = now_epoch_ms_u64();
+    let _ = save_title_state(&titles_dir, &state);
+
+    Ok(NamingOutcome::Renamed { title: final_title })
 }
 
 /// Execute the full coalesced session naming pipeline for one top-level conversation.
@@ -1841,6 +2344,9 @@ pub fn process_session_naming_with_options(
     workspace_hints: &[String],
     force: bool,
 ) -> Result<NamingOutcome> {
+    if let Some(codex_tid) = conversation_id.trim().strip_prefix("codex:") {
+        return process_codex_session_naming_with_options(cfg, codex_tid, workspace_hints, force);
+    }
     if !force && !cfg.session_naming.enabled {
         return Ok(NamingOutcome::Skipped {
             reason: "disabled".into(),
@@ -1859,19 +2365,52 @@ pub fn process_session_naming_with_options(
         });
     }
 
-    // 2. Discover local Language Server (`<0.1ms`) & inspect live conversation metadata (`~1ms`).
-    let Some(ep) = discover_local_ls() else {
-        return Ok(NamingOutcome::Skipped {
-            reason: "ls_unavailable".into(),
-        });
-    };
-    let conv = match get_conversation(&ep, cid) {
-        Ok(c) => c,
-        Err(_) => {
+    // 2. Probe all active Language Servers (`<0.1ms` discovery + `~1ms` RPC); if the conversation
+    // belongs to a closed workspace (not loaded in any live LS), fall back to SQLite summary metadata.
+    let mut live_ep: Option<LsEndpoint> = None;
+    let mut conv_opt: Option<LsConversation> = None;
+    for cand_ep in discover_all_local_ls() {
+        if let Ok(c) = get_conversation(&cand_ep, cid) {
+            live_ep = Some(cand_ep);
+            conv_opt = Some(c);
+            break;
+        }
+    }
+    let conv = if let Some(c) = conv_opt {
+        c
+    } else if let Some(db_path) = resolve_summaries_db_path() {
+        let q = format!(
+            "SELECT replace(replace(coalesce(title, ''), char(9), ' '), char(10), ' '), coalesce(parent_conversation_id, ''), coalesce(killed, 0), coalesce(last_user_input_time, '') FROM conversation_summaries WHERE conversation_id = '{}' LIMIT 1;",
+            cid
+        );
+        let Some(out) = run_sqlite_readonly_tsv(&db_path, &q, NAMER_SQLITE_TIMEOUT_MS) else {
+            return Ok(NamingOutcome::Skipped {
+                reason: "conversation_not_found".into(),
+            });
+        };
+        let Some(line) = out.lines().next() else {
+            return Ok(NamingOutcome::Skipped {
+                reason: "conversation_not_found".into(),
+            });
+        };
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 4 || cols[2].trim().parse::<i64>().unwrap_or(0) != 0 {
             return Ok(NamingOutcome::Skipped {
                 reason: "conversation_not_found".into(),
             });
         }
+        LsConversation {
+            id: cid.to_string(),
+            title: cols[0].trim().to_string(),
+            parent_conversation_id: cols[1].trim().to_string(),
+            run_state: "RUN_STATE_IDLE".to_string(),
+            create_time: cols[3].trim().to_string(),
+            ..Default::default()
+        }
+    } else {
+        return Ok(NamingOutcome::Skipped {
+            reason: "ls_unavailable".into(),
+        });
     };
     if !conv.parent_conversation_id.trim().is_empty() {
         return Ok(NamingOutcome::Skipped {
@@ -2058,39 +2597,47 @@ pub fn process_session_naming_with_options(
         (!conv.create_time.is_empty()).then_some(conv.create_time.as_str()),
     );
 
-    // 6. Post-LLM TOCTOU CAS re-check via `GetConversation` before `UpdateConversation`.
-    let after_conv = get_conversation(&ep, cid)?;
-    if !force && after_conv.title != before_title {
-        // Allow transition from empty `""` -> Antigravity's initial built-in title during Turn 1
-        let transitioned_from_empty_to_unformatted =
-            before_title.trim().is_empty() && validate_title_candidate(after_conv.title.trim()).is_err();
-        if !transitioned_from_empty_to_unformatted {
-            if evaluate_manual_lock(&mut state, &after_conv.title, &after_conv.tags) {
-                let _ = save_title_state(&titles_dir, &state);
-                return Ok(NamingOutcome::LockedManual {
-                    reason: "changed_during_naming".into(),
+    // 6. Post-LLM TOCTOU CAS re-check via `GetConversation` before `UpdateConversation` (or offline SQLite write for closed workspaces).
+    if let Some(ep) = live_ep.as_ref() {
+        let after_conv = get_conversation(ep, cid)?;
+        if !force && after_conv.title != before_title {
+            let transitioned_from_empty_to_unformatted =
+                before_title.trim().is_empty() && validate_title_candidate(after_conv.title.trim()).is_err();
+            if !transitioned_from_empty_to_unformatted {
+                if evaluate_manual_lock(&mut state, &after_conv.title, &after_conv.tags) {
+                    let _ = save_title_state(&titles_dir, &state);
+                    return Ok(NamingOutcome::LockedManual {
+                        reason: "changed_during_naming".into(),
+                    });
+                }
+                return Ok(NamingOutcome::Skipped {
+                    reason: "title_changed_concurrently".into(),
                 });
             }
-            return Ok(NamingOutcome::Skipped {
-                reason: "title_changed_concurrently".into(),
-            });
         }
-    }
 
-    let db_path_opt = (after_conv.run_state == "RUN_STATE_IDLE")
-        .then(resolve_summaries_db_path)
-        .flatten();
-    let db_ts_snap = db_path_opt
-        .as_deref()
-        .and_then(|dbp| snapshot_db_timestamps(dbp, cid));
+        let db_path_opt = (after_conv.run_state == "RUN_STATE_IDLE")
+            .then(resolve_summaries_db_path)
+            .flatten();
+        let db_ts_snap = db_path_opt
+            .as_deref()
+            .and_then(|dbp| snapshot_db_timestamps(dbp, cid));
 
-    let merged_tags = merge_managed_tags(&after_conv.tags, identity.tag.as_deref());
-    if after_conv.title.trim() != final_title || after_conv.tags != merged_tags {
-        let _ = update_conversation(&ep, cid, &final_title, &merged_tags)?;
-    }
+        let merged_tags = merge_managed_tags(&after_conv.tags, identity.tag.as_deref());
+        if after_conv.title.trim() != final_title || after_conv.tags != merged_tags {
+            let _ = update_conversation(ep, cid, &final_title, &merged_tags)?;
+        }
 
-    if let (Some(dbp), Some(snap)) = (db_path_opt.as_deref(), db_ts_snap.as_ref()) {
-        restore_db_timestamps_if_drifted(dbp, cid, snap);
+        if let (Some(dbp), Some(snap)) = (db_path_opt.as_deref(), db_ts_snap.as_ref()) {
+            restore_db_timestamps_if_drifted(dbp, cid, snap);
+        }
+    } else if let Some(dbp) = resolve_summaries_db_path() {
+        let esc = final_title.replace('\'', "''");
+        let sql = format!(
+            "UPDATE conversation_summaries SET title = '{}' WHERE conversation_id = '{}';",
+            esc, cid
+        );
+        let _ = run_sqlite_write_bounded(&dbp, &sql, 1_500);
     }
 
     state.last_auto_title = final_title.clone();

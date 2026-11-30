@@ -209,7 +209,7 @@ const state = {
 let rollbackInFlightLock = false;
 
 const app = new App(
-  { name: "AGY Hyper Session Strip", version: "0.6.1" },
+  { name: "AGY Hyper Session Strip", version: "0.6.2" },
   {},
   { autoResize: true }
 );
