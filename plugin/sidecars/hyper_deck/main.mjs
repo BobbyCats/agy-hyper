@@ -229,7 +229,7 @@ function readInstalledVersion() {
   } catch {
     // fallback to built-in version
   }
-  return '0.6.2';
+  return '0.6.3';
 }
 
 function parseSemverStrict(raw) {

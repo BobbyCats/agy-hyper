@@ -1983,7 +1983,7 @@ fn apply_codex_thread_name_preserving_ts(
     );
     let snap_row = run_sqlite_readonly_tsv(db_path, &snap_sql, NAMER_SQLITE_TIMEOUT_MS);
 
-    let init_line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"vscode","title":"AGY Hyper Namer","version":"0.6.2"},"capabilities":{"experimentalApi":true}}}"#;
+    let init_line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"vscode","title":"AGY Hyper Namer","version":"0.6.3"},"capabilities":{"experimentalApi":true}}}"#;
     let inited_line = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#;
     let set_line = serde_json::json!({
         "jsonrpc": "2.0",
