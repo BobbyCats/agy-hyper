@@ -144,6 +144,8 @@ pub enum DaemonRequest {
         theme: String,
         #[serde(default)]
         include_png: bool,
+        #[serde(default)]
+        lang: String,
     },
     SessionStop {
         conversation_id: String,

@@ -6,8 +6,8 @@ use crate::state::{
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use hyper_core::audit::{
-    assert_share_card_clean, build_audit_report, encode_base64, render_share_card_png,
-    render_share_card_svg, AuditShareCardPayload, SHARE_PNG_PAD, SHARE_SVG_H, SHARE_SVG_W,
+    assert_share_card_clean, build_audit_report, encode_base64, render_share_card_png_with_lang,
+    render_share_card_svg_with_lang, AuditShareCardPayload, SHARE_PNG_PAD, SHARE_SVG_H, SHARE_SVG_W,
 };
 use hyper_core::config::HyperConfig;
 use hyper_core::namer::{
@@ -517,6 +517,7 @@ fn handle_line(
             tz_offset_mins,
             theme,
             include_png,
+            lang,
         } => {
             let cfg = match state.lock() {
                 Ok(g) => g.usage_parts().0,
@@ -524,12 +525,17 @@ fn handle_line(
             };
             let report = build_audit_report(days, max_sessions, &cfg, tz_offset_mins);
             let dark = !theme.trim().eq_ignore_ascii_case("light");
-            let svg = render_share_card_svg(&report, dark);
+            let lang = match lang.as_str() {
+                "zh" | "zh-CN" => "zh-CN",
+                "ja" => "ja",
+                _ => "en",
+            };
+            let svg = render_share_card_svg_with_lang(&report, dark, lang);
             if let Err(e) = assert_share_card_clean(&svg) {
                 return DaemonResponse::err(e.to_string());
             }
             let png_base64 = if include_png {
-                match render_share_card_png(&report, dark) {
+                match render_share_card_png_with_lang(&report, dark, lang) {
                     Ok(bytes) => Some(encode_base64(&bytes)),
                     Err(e) => return DaemonResponse::err(e.to_string()),
                 }
@@ -546,6 +552,7 @@ fn handle_line(
                 theme: if dark { "dark" } else { "light" }.to_string(),
                 verdict: report.verdict,
                 redacted: true,
+                lang: lang.to_string(),
             };
             return DaemonResponse::ok(payload);
         }
@@ -1473,12 +1480,14 @@ mod tests {
                 tz_offset_mins,
                 theme,
                 include_png,
+                lang,
             } => {
                 assert_eq!(days, 14);
                 assert_eq!(max_sessions, 80);
                 assert_eq!(tz_offset_mins, 0);
                 assert_eq!(theme, "dark");
                 assert!(!include_png);
+                assert!(lang.is_empty());
             }
             _ => panic!("expected AuditShareCard variant"),
         }

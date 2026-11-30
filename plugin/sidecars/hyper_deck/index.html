@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <link rel="icon" href="data:,">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AGY Hyper Deck</title>
@@ -40,11 +41,9 @@
           <button type="button" class="lang-btn" data-lang="zh-CN">中</button>
           <button type="button" class="lang-btn" data-lang="ja">日</button>
         </div>
-        <div class="mode-switch" role="tablist" aria-label="View density">
-          <button id="btn-mode-simple" type="button" class="mode-btn active" role="tab" aria-selected="true" data-i18n="mode.simple">Simple</button>
-          <button id="btn-mode-sessions" type="button" class="mode-btn" role="tab" aria-selected="false" data-i18n="mode.sessions">Sessions</button>
-          <button id="btn-mode-pro" type="button" class="mode-btn" role="tab" aria-selected="false" data-i18n="mode.pro">Pro</button>
-        </div>
+        <button id="btn-pet-top" class="icon-btn pet-toggle" type="button" aria-pressed="false">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 22c4 0 7-3 7-7 0-3-2-5-4-7 0 3-2 4-2 4 1-4-1-8-4-10 1 5-4 8-4 13 0 4 3 7 7 7Z"/></svg>
+        </button>
         <button id="btn-theme" type="button" class="icon-btn hidden" data-tip="Toggle theme" aria-label="Toggle theme">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4"/>
@@ -73,27 +72,6 @@
     <!-- Real-Time Quota & Bleed Alert Strip (Normal Collapses / Abnormal Auto-Surfaces) -->
     <section id="quota-alerts-strip" class="quota-alerts-strip hidden" aria-label="Quota Alerts"></section>
 
-    <!-- Cross-Project Live Radar & Recent Switcher (never hidden by collapsed sidebar folders) -->
-    <section id="live-radar-strip" class="radar-panel hidden" aria-label="Live Session Radar">
-      <div class="radar-head">
-        <div class="radar-head-left">
-          <span id="radar-lead-glyph" class="radar-lead-glyph" aria-hidden="true"></span>
-          <span class="sub-title" data-i18n="radar.heading">Live Radar</span>
-          <div id="radar-summary-pills" class="radar-pills"></div>
-        </div>
-        <div class="radar-head-right">
-          <button id="btn-radar-namer" type="button" class="radar-icon-toggle" data-tip="Sync window titles" aria-label="Sync window titles"></button>
-          <button id="btn-radar-sound" type="button" class="radar-icon-toggle" data-tip="Toggle completion sound" aria-label="Toggle completion sound"></button>
-          <button id="btn-radar-recent" type="button" class="btn-ghost btn-xs" aria-expanded="false" data-i18n="radar.recent_btn">Recent</button>
-        </div>
-      </div>
-      <div id="radar-attention-list" class="radar-list"></div>
-      <div id="radar-recent-drawer" class="radar-recent-drawer hidden">
-        <div class="radar-recent-divider"><span data-i18n="radar.recent_heading">Recently Active Windows</span></div>
-        <div id="radar-recent-list" class="radar-list compact"></div>
-      </div>
-    </section>
-
     <!-- Verified Release Update Strip (toggled by #update-pill) -->
     <section id="update-banner" class="update-banner hidden" aria-label="Release update">
       <div class="update-banner-copy">
@@ -104,6 +82,36 @@
         <button id="btn-update-now" type="button" class="btn-accent btn-xs" data-i18n="update.btn_now">Update Now</button>
         <a id="btn-update-notes" class="btn-ghost btn-xs update-notes-link" href="https://github.com/BobbyCats/agy-hyper/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="update.btn_notes">Release Notes</a>
         <button id="btn-update-dismiss" type="button" class="btn-ghost btn-xs" data-i18n="update.btn_dismiss">Dismiss</button>
+      </div>
+    </section>
+
+    <nav class="deck-tabs mode-switch">
+      <button id="tab-live" type="button" class="mode-btn" aria-pressed="false" data-deck-tab="live" data-i18n="deck.live">Live</button>
+      <button id="tab-burn" type="button" class="mode-btn" aria-pressed="false" data-deck-tab="burn" data-i18n="deck.burn">Burn</button>
+      <button id="tab-rewind" type="button" class="mode-btn" aria-pressed="false" data-deck-tab="rewind" data-i18n="deck.rewind">Rewind</button>
+      <button id="tab-engine" type="button" class="mode-btn" aria-pressed="false" data-deck-tab="engine" data-i18n="deck.engine">Engine</button>
+    </nav>
+    <div id="live-controls" class="live-controls">
+      <button type="button" class="btn-ghost btn-xs" data-live-view="dashboard" data-i18n="deck.dashboard">Live dashboard</button>
+      <button type="button" class="btn-ghost btn-xs" data-live-view="sessions" data-i18n="deck.sessions">All sessions</button>
+    </div>
+    <main id="view-live" class="stack">
+    <!-- Cross-Project Live Radar & Recent Switcher (never hidden by collapsed sidebar folders) -->
+    <section id="live-radar-strip" class="radar-panel hidden" aria-label="Live Session Radar">
+      <div class="radar-head">
+        <div class="radar-head-left">
+          <span id="radar-lead-glyph" class="radar-lead-glyph" aria-hidden="true"></span>
+          <span class="sub-title" data-i18n="radar.heading">Live Radar</span>
+          <div id="radar-summary-pills" class="radar-pills"></div>
+        </div>
+        <div class="radar-head-right">
+          <button id="btn-radar-recent" type="button" class="btn-ghost btn-xs" aria-expanded="false" data-i18n="radar.recent_btn">Recent</button>
+        </div>
+      </div>
+      <div id="radar-attention-list" class="radar-list"></div>
+      <div id="radar-recent-drawer" class="radar-recent-drawer hidden">
+        <div class="radar-recent-divider"><span data-i18n="radar.recent_heading">Recently Active Windows</span></div>
+        <div id="radar-recent-list" class="radar-list compact"></div>
       </div>
     </section>
 
@@ -126,11 +134,8 @@
       <div id="subagent-list" class="subagent-list"></div>
     </section>
 
-    <!-- Floating Toast -->
-    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+      <button id="quota-teaser" class="panel quota-teaser" type="button" data-i18n="deck.quota_heading">Official quota and runway</button>
 
-    <!-- ================= SIMPLE MODE ================= -->
-    <main id="view-simple" class="stack">
       <!-- Interactive KPI-Tab Hero Telemetry Surface -->
       <section class="panel panel-flush">
         <div class="kpi-tabs" role="tablist" aria-label="Primary telemetry">
@@ -208,54 +213,58 @@
         </div>
       </section>
 
-      <!-- Safety Mode & One-Click WAL Undo -->
-      <section class="panel">
-        <div class="panel-head">
-          <h2 class="panel-title">
-            <svg class="inline-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            </svg>
-            <span data-i18n="shield.heading">Safety Mode &amp; Instant Undo</span>
-          </h2>
-          <span class="mono-tag" data-i18n="shield.zero_trust">Zero-Trust</span>
-        </div>
-
-        <div class="seg-4" role="radiogroup" aria-label="Safety Profile">
-          <button type="button" class="seg-btn" data-profile="observe">
-            <strong data-i18n="shield.observe_title">Observe</strong>
-            <span data-i18n="shield.observe_desc">Cockpit only</span>
-          </button>
-          <button type="button" class="seg-btn" data-profile="safe">
-            <strong data-i18n="shield.safe_title">Safe</strong>
-            <span data-i18n="shield.safe_desc">Native diff</span>
-          </button>
-          <button type="button" class="seg-btn" data-profile="balanced">
-            <strong data-i18n="shield.balanced_title">Balanced</strong>
-            <span data-i18n="shield.balanced_desc">Fast &amp; guarded</span>
-          </button>
-          <button type="button" class="seg-btn" data-profile="hyper">
-            <strong data-i18n="shield.hyper_title">Hyper</strong>
-            <span data-i18n="shield.hyper_desc">Tier-2 pre-warm</span>
-          </button>
-        </div>
-
-        <div class="shield-strip">
-          <span class="shield-item"><i class="dot-ok"></i><span data-i18n="shield.jail">Workspace Jail</span></span>
-          <span id="pill-secret" class="shield-item"><i class="dot-ok"></i><span data-i18n="shield.secret">Secret Shield</span></span>
-          <span class="shield-item"><i class="dot-ok"></i><span data-i18n="shield.noshell">No Shell Exec</span></span>
-        </div>
-
-        <div class="hairline"></div>
-
-        <div class="subhead-row">
-          <h3 class="sub-title" data-i18n="shield.undo_heading">Recent AI File Edits</h3>
-          <div style="display:flex;align-items:center;gap:6px">
-            <span id="tx-collision-badge" class="status-pill err hidden"></span>
-            <span id="tx-count-badge" class="mono-tag">0 tx</span>
+      <section id="protab-waterfall" class="panel panel-flush">
+        <div class="panel-body">
+          <div class="panel-head">
+            <h2 class="panel-title" data-i18n="waterfall.heading">Turn-by-Turn Execution Waterfall</h2>
+            <div class="legend-inline">
+              <span><i class="sw sw-llm"></i><span data-i18n="waterfall.llm">LLM</span></span>
+              <span><i class="sw sw-hyper"></i><span data-i18n="waterfall.hyper">Hyper</span></span>
+              <span><i class="sw sw-std"></i><span data-i18n="waterfall.std">Tool</span></span>
+              <span><i class="sw sw-retry"></i><span data-i18n="waterfall.retry_short">Retry/EOF</span></span>
+            </div>
           </div>
+
+          <div class="kpi-strip-4">
+            <div class="mini-kpi"><span data-i18n="kpi.turn_p50">Turn P50</span><strong id="wf-p50">—</strong></div>
+            <div class="mini-kpi"><span data-i18n="kpi.p90_turn">P90 Turn</span><strong id="wf-p90">—</strong></div>
+            <div class="mini-kpi"><span data-i18n="kpi.paired_tps">Paired TPS</span><strong id="wf-tps">—</strong></div>
+            <div class="mini-kpi"><span data-i18n="kpi.llm_p50">LLM P50</span><strong id="wf-llm">—</strong></div>
+          </div>
+
+          <div id="chart-waterfall" class="chart-waterfall"></div>
         </div>
-        <div id="simple-tx-list" class="tx-list"></div>
+        <div id="wf-breakdown" class="breakdown-list"></div>
       </section>
+
+      <!-- Pro Tab 2: Full Context & Cache Hit Dual-Axis Chart + Breakdown -->
+      <section id="protab-context" class="panel panel-flush">
+        <div class="panel-body">
+          <div class="panel-head">
+            <h2 class="panel-title" data-i18n="context_pro.heading">Context Growth &amp; Cache Hit Efficiency</h2>
+            <span id="ctx-pro-summary" class="mono-readout">—</span>
+          </div>
+          <div id="chart-ctx-pro" class="chart-ctx-pro"></div>
+        </div>
+        <div id="ctx-breakdown" class="breakdown-list"></div>
+        <div id="ctx-xray" class="xray-block hidden">
+          <div class="xray-head">
+            <h3 class="sub-title" data-i18n="context_pro.xray_heading">Context X-Ray (Post-Compact Composition)</h3>
+            <div id="ctx-xray-pills" class="xray-pills"></div>
+          </div>
+          <div id="ctx-xray-bar" class="xray-bar" role="img" aria-label="Context composition"></div>
+          <div id="ctx-xray-legend" class="xray-legend"></div>
+        </div>
+        <div id="ctx-split-block" class="xray-block hidden">
+          <div class="xray-head">
+            <h3 class="sub-title" data-i18n="context_pro.split_heading">Split-Session &amp; Model-Switch Cache</h3>
+            <div id="ctx-split-pills" class="xray-pills"></div>
+          </div>
+          <div id="ctx-split-list" class="split-trans-list"></div>
+        </div>
+      </section>
+
+      <!-- Pro Tab 3: Incremental Usage & API-Equivalent Value Ledger -->
     </main>
 
     <!-- ================= SESSIONS & CJK SEARCH MODE ================= -->
@@ -305,71 +314,15 @@
       </section>
     </main>
 
-    <!-- ================= PRO MODE ================= -->
-    <main id="view-pro" class="stack hidden">
-      <!-- Pro Section Tabs -->
-      <nav class="pro-tabs" role="tablist">
-        <button type="button" class="pro-tab active" data-protab="waterfall" data-i18n="tabs.waterfall">Waterfall</button>
-        <button type="button" class="pro-tab" data-protab="context" data-i18n="tabs.context">Context</button>
-        <button type="button" class="pro-tab" data-protab="usage" data-i18n="tabs.usage">Usage</button>
-        <button type="button" class="pro-tab" data-protab="engine" data-i18n="tabs.engine">Engine</button>
-        <button type="button" class="pro-tab" data-protab="security" data-i18n="tabs.security">WAL &amp; Audit</button>
-      </nav>
-
-      <!-- Pro Tab 1: Interactive ECharts Waterfall + Breakdown -->
-      <section id="protab-waterfall" class="panel panel-flush">
-        <div class="panel-body">
-          <div class="panel-head">
-            <h2 class="panel-title" data-i18n="waterfall.heading">Turn-by-Turn Execution Waterfall</h2>
-            <div class="legend-inline">
-              <span><i class="sw sw-llm"></i><span data-i18n="waterfall.llm">LLM</span></span>
-              <span><i class="sw sw-hyper"></i><span data-i18n="waterfall.hyper">Hyper</span></span>
-              <span><i class="sw sw-std"></i><span data-i18n="waterfall.std">Tool</span></span>
-              <span><i class="sw sw-retry"></i><span data-i18n="waterfall.retry_short">Retry/EOF</span></span>
-            </div>
-          </div>
-
-          <div class="kpi-strip-4">
-            <div class="mini-kpi"><span data-i18n="kpi.turn_p50">Turn P50</span><strong id="wf-p50">—</strong></div>
-            <div class="mini-kpi"><span data-i18n="kpi.p90_turn">P90 Turn</span><strong id="wf-p90">—</strong></div>
-            <div class="mini-kpi"><span data-i18n="kpi.paired_tps">Paired TPS</span><strong id="wf-tps">—</strong></div>
-            <div class="mini-kpi"><span data-i18n="kpi.llm_p50">LLM P50</span><strong id="wf-llm">—</strong></div>
-          </div>
-
-          <div id="chart-waterfall" class="chart-waterfall"></div>
+    <main id="view-tools" class="stack hidden">
+      <section id="quota-panel" class="panel hidden">
+        <div class="panel-head">
+          <h2 class="panel-title" data-i18n="deck.quota_heading">Official quota and runway</h2>
+          <button id="quota-refresh" type="button" class="btn-ghost btn-xs" data-i18n="deck.refresh">Refresh</button>
         </div>
-        <div id="wf-breakdown" class="breakdown-list"></div>
+        <div id="quota-results" aria-live="polite"></div>
       </section>
-
-      <!-- Pro Tab 2: Full Context & Cache Hit Dual-Axis Chart + Breakdown -->
-      <section id="protab-context" class="panel panel-flush hidden">
-        <div class="panel-body">
-          <div class="panel-head">
-            <h2 class="panel-title" data-i18n="context_pro.heading">Context Growth &amp; Cache Hit Efficiency</h2>
-            <span id="ctx-pro-summary" class="mono-readout">—</span>
-          </div>
-          <div id="chart-ctx-pro" class="chart-ctx-pro"></div>
-        </div>
-        <div id="ctx-breakdown" class="breakdown-list"></div>
-        <div id="ctx-xray" class="xray-block hidden">
-          <div class="xray-head">
-            <h3 class="sub-title" data-i18n="context_pro.xray_heading">Context X-Ray (Post-Compact Composition)</h3>
-            <div id="ctx-xray-pills" class="xray-pills"></div>
-          </div>
-          <div id="ctx-xray-bar" class="xray-bar" role="img" aria-label="Context composition"></div>
-          <div id="ctx-xray-legend" class="xray-legend"></div>
-        </div>
-        <div id="ctx-split-block" class="xray-block hidden">
-          <div class="xray-head">
-            <h3 class="sub-title" data-i18n="context_pro.split_heading">Split-Session &amp; Model-Switch Cache</h3>
-            <div id="ctx-split-pills" class="xray-pills"></div>
-          </div>
-          <div id="ctx-split-list" class="split-trans-list"></div>
-        </div>
-      </section>
-
-      <!-- Pro Tab 3: Incremental Usage & API-Equivalent Value Ledger -->
-      <section id="protab-usage" class="panel hidden">
+      <section id="view-burn" class="panel hidden">
         <div class="usage-toolbar">
           <div class="seg-inline" role="group" aria-label="Time window">
             <button type="button" class="win-btn" data-uwin="24h">24H</button>
@@ -386,6 +339,70 @@
               <div class="hselect-menu hidden" role="listbox" tabindex="-1" aria-label="Currency"></div>
             </div>
             <button id="btn-sync-fx" type="button" class="btn-ghost btn-xs" data-i18n="usage.sync_fx">Sync FX</button>
+          </div>
+        </div>
+
+        <div id="usage-audit-block" class="audit-card-block hidden">
+          <div class="hairline"></div>
+          <div class="subhead-row audit-head-row">
+            <div class="audit-title-group">
+              <h3 class="sub-title" data-i18n="usage.audit_heading">Local Burn Audit &amp; TTL Cliffs</h3>
+              <span id="audit-verdict-pill" class="status-pill ok hidden">HEALTHY</span>
+            </div>
+            <div class="audit-export-group">
+              <button id="btn-export-audit-png" type="button" class="btn-ghost btn-xs" data-i18n="usage.export_png">Export PNG</button>
+              <button id="btn-export-audit" type="button" class="btn-ghost btn-xs" data-i18n="usage.export_svg">SVG</button>
+            </div>
+          </div>
+          <div id="audit-kpi-pills" class="xray-pills"></div>
+          <div id="audit-ttl-chips" class="audit-ttl-chips"></div>
+
+          <div id="audit-split-card" class="split-diag-card">
+            <div class="split-diag-head">
+              <span class="split-diag-title" data-i18n="usage.split_heading">Split-Cache &amp; Model-Switch</span>
+              <div id="audit-split-badges" class="xray-pills"></div>
+            </div>
+            <div id="audit-split-empty" class="split-diag-empty hidden" data-i18n="usage.split_none">No model/subagent splits detected</div>
+            <div id="audit-split-body" class="split-diag-body hidden">
+              <div id="audit-split-kpis" class="split-kpi-row"></div>
+              <div id="audit-split-list" class="split-trans-list"></div>
+            </div>
+          </div>
+
+          <div id="audit-findings-list" class="audit-findings-list"></div>
+        </div>
+
+        <div class="share-card-bar">
+          <div class="share-card-top">
+            <div class="share-card-label">
+              <svg class="inline-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+              <span data-i18n="usage.share_card_title">Anonymized Share Card</span>
+            </div>
+            <div class="audit-export-group">
+              <div class="lang-switch" role="group" data-i18n-aria="deck.card_language">
+                <button class="lang-btn" type="button" data-card-lang="zh-CN">中</button>
+                <button class="lang-btn" type="button" data-card-lang="en">EN</button>
+                <button class="lang-btn" type="button" data-card-lang="ja">日</button>
+              </div>
+              <button id="btn-copy-share" type="button" class="btn-accent btn-xs" data-i18n="deck.copy_png">Copy image</button>
+              <button id="btn-export-share-png" type="button" class="btn-accent btn-xs" data-i18n="deck.save_png">Export Share PNG</button>
+              <button id="btn-export-share-svg" type="button" class="btn-ghost btn-xs" data-i18n="deck.save_svg">SVG</button>
+              <button id="btn-preview-share-card" type="button" class="btn-ghost btn-xs" data-i18n="usage.share_preview">Preview</button>
+            </div>
+          </div>
+          <p class="share-privacy-note" data-i18n="usage.share_privacy_note">
+            100% local &amp; redacted — strips paths, repo names, usernames, and session UUIDs.
+          </p>
+          <div id="share-card-preview-box" class="share-preview-box hidden">
+            <div id="share-card-preview-loading" class="empty-state hidden" data-i18n="usage.share_preview_loading">Rendering redacted card…</div>
+            <img id="share-card-preview-img" class="share-preview-img hidden" alt="Anonymized AGY Hyper Audit Share Card"/>
+          </div>
+          <div id="share-receipt" class="share-receipt hidden" aria-live="polite">
+            <span id="share-saved-path"></span>
+            <button id="btn-reveal-share" type="button" class="btn-ghost btn-xs" data-i18n="deck.reveal">Reveal in Finder</button>
           </div>
         </div>
 
@@ -426,67 +443,66 @@
         </div>
         <div id="usage-models" class="prop-list"></div>
 
-        <div id="usage-audit-block" class="audit-card-block hidden">
-          <div class="hairline"></div>
-          <div class="subhead-row audit-head-row">
-            <div class="audit-title-group">
-              <h3 class="sub-title" data-i18n="usage.audit_heading">Local Burn Audit &amp; TTL Cliffs</h3>
-              <span id="audit-verdict-pill" class="status-pill ok hidden">HEALTHY</span>
-            </div>
-            <div class="audit-export-group">
-              <button id="btn-export-audit-png" type="button" class="btn-ghost btn-xs" data-i18n="usage.export_png">Export PNG</button>
-              <button id="btn-export-audit" type="button" class="btn-ghost btn-xs" data-i18n="usage.export_svg">SVG</button>
-            </div>
-          </div>
-          <div id="audit-kpi-pills" class="xray-pills"></div>
-          <div id="audit-ttl-chips" class="audit-ttl-chips"></div>
-
-          <div id="audit-split-card" class="split-diag-card">
-            <div class="split-diag-head">
-              <span class="split-diag-title" data-i18n="usage.split_heading">Split-Cache &amp; Model-Switch</span>
-              <div id="audit-split-badges" class="xray-pills"></div>
-            </div>
-            <div id="audit-split-empty" class="split-diag-empty hidden" data-i18n="usage.split_none">No model/subagent splits detected</div>
-            <div id="audit-split-body" class="split-diag-body hidden">
-              <div id="audit-split-kpis" class="split-kpi-row"></div>
-              <div id="audit-split-list" class="split-trans-list"></div>
-            </div>
-          </div>
-
-          <div id="audit-findings-list" class="audit-findings-list"></div>
-
-          <div class="share-card-bar">
-            <div class="share-card-top">
-              <div class="share-card-label">
-                <svg class="inline-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                </svg>
-                <span data-i18n="usage.share_card_title">Anonymized Share Card</span>
-              </div>
-              <div class="audit-export-group">
-                <button id="btn-export-share-png" type="button" class="btn-accent btn-xs" data-i18n="usage.share_export_png">Export Share PNG</button>
-                <button id="btn-export-share-svg" type="button" class="btn-ghost btn-xs" data-i18n="usage.share_export_svg">SVG</button>
-                <button id="btn-preview-share-card" type="button" class="btn-ghost btn-xs" data-i18n="usage.share_preview">Preview</button>
-              </div>
-            </div>
-            <p class="share-privacy-note" data-i18n="usage.share_privacy_note">
-              100% local &amp; redacted — strips paths, repo names, usernames, and session UUIDs.
-            </p>
-            <div id="share-card-preview-box" class="share-preview-box hidden">
-              <div id="share-card-preview-loading" class="empty-state hidden" data-i18n="usage.share_preview_loading">Rendering redacted card…</div>
-              <img id="share-card-preview-img" class="share-preview-img hidden" alt="Anonymized AGY Hyper Audit Share Card"/>
-            </div>
-          </div>
-        </div>
-
         <p class="usage-footnote" data-i18n="usage.footnote">
           API-equivalent reference estimate from local transcripts. Customize rates or FX in ~/.gemini/antigravity/agy-hyper/config.json.
         </p>
       </section>
 
-      <!-- Pro Tab 3: Rust Daemon, In-Memory AST/Pack Cache & Tool Mix -->
-      <section id="protab-engine" class="panel hidden">
+      <!-- Engine configuration and diagnostics -->
+      <section id="view-engine" class="stack hidden">
+      <!-- Safety policy -->
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            <svg class="inline-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+            <span data-i18n="deck.safety_policy">Safety policy</span>
+          </h2>
+          <span class="mono-tag" data-i18n="shield.zero_trust">Zero-Trust</span>
+        </div>
+
+        <div class="seg-4" role="radiogroup" aria-label="Safety Profile">
+          <button type="button" class="seg-btn" data-profile="observe">
+            <strong data-i18n="shield.observe_title">Observe</strong>
+            <span data-i18n="shield.observe_desc">Cockpit only</span>
+          </button>
+          <button type="button" class="seg-btn" data-profile="safe">
+            <strong data-i18n="shield.safe_title">Safe</strong>
+            <span data-i18n="shield.safe_desc">Native diff</span>
+          </button>
+          <button type="button" class="seg-btn" data-profile="balanced">
+            <strong data-i18n="shield.balanced_title">Balanced</strong>
+            <span data-i18n="shield.balanced_desc">Fast &amp; guarded</span>
+          </button>
+          <button type="button" class="seg-btn" data-profile="hyper">
+            <strong data-i18n="shield.hyper_title">Hyper</strong>
+            <span data-i18n="shield.hyper_desc">Tier-2 pre-warm</span>
+          </button>
+        </div>
+
+        <div class="shield-strip">
+          <span class="shield-item"><i class="dot-ok"></i><span data-i18n="shield.jail">Workspace Jail</span></span>
+          <span id="pill-secret" class="shield-item"><i class="dot-ok"></i><span data-i18n="shield.secret">Secret Shield</span></span>
+          <span class="shield-item"><i class="dot-ok"></i><span data-i18n="shield.noshell">No Shell Exec</span></span>
+        </div>
+
+      </section>
+        <section class="panel">
+        <div class="deck-pet-card">
+          <div class="panel-head">
+            <h2 class="panel-title" data-i18n="deck.pet_beta">Burn pet · Beta preview</h2>
+            <button id="btn-pet-engine" type="button" class="btn-ghost btn-xs pet-toggle" aria-pressed="false"></button>
+          </div>
+          <p class="usage-footnote" data-i18n="deck.pet_skins">Skin packs</p>
+          <code>~/.gemini/antigravity/agy-hyper/pets/</code>
+          <div class="pet-actions">
+            <button id="btn-radar-sound" type="button" class="radar-icon-toggle" data-tip="Toggle completion sound" aria-label="Toggle completion sound"></button>
+            <button id="btn-radar-namer" type="button" class="radar-icon-toggle" data-tip="Sync window titles" aria-label="Sync window titles"></button>
+          </div>
+        </div>
+        </section>
+        <section class="panel">
         <div class="panel-head">
           <h2 class="panel-title" data-i18n="engine.heading">Rust Daemon &amp; In-Memory Cache</h2>
           <span id="eng-pid" class="mono-tag">PID —</span>
@@ -593,24 +609,36 @@
         <div class="hairline"></div>
         <h3 class="sub-title" data-i18n="engine.workspaces_heading">Watched Workspaces (FSEvents)</h3>
         <div id="eng-workspaces" class="ws-list"></div>
-      </section>
-
-      <!-- Pro Tab 4: WAL Ledger + Zero-Trust Audit -->
-      <section id="protab-security" class="panel hidden">
-        <div class="panel-head">
-          <h2 class="panel-title" data-i18n="security.wal_heading">BLAKE3 WAL Transaction Ledger</h2>
-          <span class="status-pill ok" data-i18n="security.enospc_safe">ENOSPC-Safe</span>
-        </div>
-        <div id="pro-wal-list" class="tx-list"></div>
-
         <div class="hairline"></div>
         <div class="panel-head">
           <h2 class="panel-title" data-i18n="security.audit_heading">Zero-Trust Security Audit Stream</h2>
           <span id="audit-blocked-chip" class="mono-tag">0 blocked</span>
         </div>
         <div id="pro-audit-list" class="audit-list"></div>
+        </section>
+      </section>
+
+      <!-- Transaction history -->
+      <section id="view-rewind" class="panel hidden">
+        <div class="panel-head">
+          <h2 class="panel-title" data-i18n="security.wal_heading">BLAKE3 WAL Transaction Ledger</h2>
+          <span class="status-pill ok" data-i18n="security.enospc_safe">ENOSPC-Safe</span>
+        </div>
+        <span id="rewind-safety" class="status-pill ok"></span>
+        <div class="hairline"></div>
+
+        <div class="subhead-row">
+          <h3 class="sub-title" data-i18n="deck.wal_transactions">All transactions</h3>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span id="tx-collision-badge" class="status-pill err hidden"></span>
+            <span id="tx-count-badge" class="mono-tag">0 tx</span>
+          </div>
+        </div>
+        <div id="pro-wal-list" class="tx-list"></div>
+
       </section>
     </main>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
 
   <script src="/i18next.min.js"></script>

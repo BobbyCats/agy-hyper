@@ -626,7 +626,9 @@ button:focus-visible, input:focus-visible {
   font-weight: 500;
   padding: 7px 14px;
   border-radius: 999px;
-  white-space: nowrap;
+  max-width: calc(100vw - 24px);
+  width: max-content;
+  overflow-wrap: anywhere;
 }
 
 .stack {
@@ -1990,6 +1992,12 @@ button:focus-visible, input:focus-visible {
   gap: 6px 8px;
 }
 
+.share-card-top .audit-export-group {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
 .share-card-label {
   display: inline-flex;
   align-items: center;
@@ -2615,3 +2623,40 @@ button:focus-visible, input:focus-visible {
   .split-kpi-cell:nth-child(2) { border-right: none; }
   .split-kpi-cell:nth-child(3) { grid-column: span 2; border-right: none; border-top: 1px solid var(--line); }
 }
+
+.deck-tabs.mode-switch {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  width: 100%;
+}
+.deck-tabs .mode-btn { min-width: 0; padding-block: 7px; }
+.live-controls, .pet-actions, .share-receipt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.live-controls button.active, .pet-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.quota-teaser { cursor: pointer; text-align: left; color: var(--accent); }
+.quota-bucket { display: grid; gap: 4px; padding-block: 8px; }
+.quota-bucket progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.quota-attribution { margin-top: 10px; }
+.quota-attribution p { margin-block: 5px; }
+.quota-attribution-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.quota-clean { background: var(--ok); }
+.quota-overlap { background: var(--warn); }
+.quota-flagged { background: var(--err); }
+.deck-pet-card { margin-bottom: 14px; }
+.deck-pet-card code, .share-receipt { overflow-wrap: anywhere; }
+.pet-actions, .share-receipt { margin-top: 8px; }
+.tx-preflight { overflow-wrap: anywhere; }
+.tx-preflight ul { padding-inline-start: 1.2rem; }

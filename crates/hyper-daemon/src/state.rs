@@ -884,8 +884,10 @@ impl DaemonState {
     }
 
     pub fn set_toggle(&mut self, key: &str, value: bool) -> Result<HyperConfig, String> {
-        self.config.set_toggle(key, value).map_err(|e| e.to_string())?;
-        self.config.save().map_err(|e| e.to_string())?;
+        let mut config = self.config.clone();
+        config.set_toggle(key, value).map_err(|e| e.to_string())?;
+        config.save().map_err(|e| e.to_string())?;
+        self.config = config;
         Ok(self.config.clone())
     }
 

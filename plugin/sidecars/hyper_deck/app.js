@@ -23,9 +23,13 @@
     lastRadar: null,
     radarRecentOpen: false,
     openDiffs: {},
-    mode: 'simple',
+    rollbackChecks: new Map(),
+    tab: 'live',
+    liveView: 'dashboard',
+    quota: null,
+    shareLang: localStorage.getItem('agy-hyper-share-lang') || 'en',
+    savedShare: null,
     heroTab: 'context',
-    proTab: 'waterfall',
     selectedConvId: '',
     sessionsQuery: '',
     sessionsClient: 'all',
@@ -50,6 +54,7 @@
   let usageSeq = 0;
   let lastUsageFetchMs = 0;
   let auditInFlight = false;
+  let auditSeq = 0;
   let lastAuditFetchMs = 0;
   let sharePreviewSeq = 0;
   let sharePreviewObjectUrl = '';
@@ -85,18 +90,19 @@
   }
 
   async function pollAudit(force = false) {
-    if (state.mode !== 'pro' || state.proTab !== 'usage') return;
+    if (state.tab !== 'burn') return;
     if (auditInFlight && !force) return;
     if (!force && state.lastAudit && Date.now() - lastAuditFetchMs < 30000) {
       renderAuditPanel(state.lastAudit);
       return;
     }
     auditInFlight = true;
+    const seq = ++auditSeq;
     try {
       const days = state.usageWindow === '24h' ? 1 : state.usageWindow === '7d' ? 7 : state.usageWindow === '30d' ? 30 : 90;
       const tz = -new Date().getTimezoneOffset();
       const rep = await apiFetch(`/api/audit?days=${days}&tzOffsetMins=${tz}`, { method: 'GET' }).then((r) => r.json());
-      if (rep && !rep.error) {
+      if (seq === auditSeq && rep && !rep.error) {
         state.lastAudit = rep;
         lastAuditFetchMs = Date.now();
         renderAuditPanel(rep);
@@ -104,7 +110,7 @@
     } catch {
       // keep previous audit intact
     } finally {
-      auditInFlight = false;
+      if (seq === auditSeq) auditInFlight = false;
     }
   }
 
@@ -131,13 +137,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
-  function base64ToBlob(b64, mime) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new Blob([bytes], { type: mime });
-  }
-
   async function renderSvgToPngBlob(svgText, cardW, cardH, outW, outH, theme) {
     const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
     const svgUrl = URL.createObjectURL(svgBlob);
@@ -155,7 +154,7 @@
       if (!ctx) throw new Error('canvas 2d context unavailable');
       ctx.fillStyle = theme === 'dark' ? '#060911' : '#E2E8F0';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      const scale = Math.min(outW / cardW, outH / cardH);
+      const scale = Math.min(2, outW / cardW, outH / cardH);
       const drawW = Math.round(cardW * scale);
       const drawH = Math.round(cardH * scale);
       const dx = Math.round((outW - drawW) / 2);
@@ -169,16 +168,27 @@
     }
   }
 
-  async function fetchShareCardPayload(includePng = false) {
-    const days = state.usageWindow === '24h' ? 1 : state.usageWindow === '7d' ? 7 : state.usageWindow === '30d' ? 30 : 90;
-    const tz = -new Date().getTimezoneOffset();
-    const theme = isDark() ? 'dark' : 'light';
-    const url = `/api/audit/share-card?days=${days}&theme=${theme}&tzOffsetMins=${tz}&includePng=${includePng ? '1' : '0'}`;
+  function shareOptions() {
+    const days = { '24h': 1, '7d': 7, '30d': 30, '90d': 90 }[state.usageWindow] || 7;
+    return { days, theme: isDark() ? 'dark' : 'light', lang: state.shareLang,
+      tzOffsetMins: -new Date().getTimezoneOffset() };
+  }
+
+  async function fetchShareCardPayload(options = shareOptions()) {
+    const url = '/api/audit/share-card?' + new URLSearchParams(options);
     const data = await apiFetch(url, { method: 'GET' }).then((r) => r.json());
     if (!data?.ok || !data?.svg || !String(data.svg).trim().startsWith('<svg')) {
       throw new Error(data?.error || 'share card unavailable');
     }
-    return { days, theme, data };
+    return data;
+  }
+
+  function syncShareLanguage() {
+    document.querySelectorAll('[data-card-lang]').forEach((button) => {
+      const active = button.dataset.cardLang === state.shareLang;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
   }
 
   function syncSharePreviewButton() {
@@ -196,10 +206,11 @@
     if (!box || !loading || !img) return;
     const seq = ++sharePreviewSeq;
     box.classList.remove('hidden');
+    loading.textContent = t('usage.share_preview_loading');
     loading.classList.remove('hidden');
     img.classList.add('hidden');
     try {
-      const { data } = await fetchShareCardPayload(false);
+      const data = await fetchShareCardPayload();
       if (seq !== sharePreviewSeq || !state.sharePreviewOpen) return;
       if (sharePreviewObjectUrl) {
         URL.revokeObjectURL(sharePreviewObjectUrl);
@@ -213,10 +224,9 @@
     } catch (e) {
       if (seq !== sharePreviewSeq) return;
       loading.classList.add('hidden');
-      box.classList.add('hidden');
-      state.sharePreviewOpen = false;
-      syncSharePreviewButton();
-      showToast(t('usage.toast_audit_err', { err: String(e?.message || e) }));
+      img.classList.add('hidden');
+      loading.textContent = t('deck.preview_unavailable');
+      loading.classList.remove('hidden');
     }
   }
 
@@ -236,51 +246,63 @@
     refreshSharePreview();
   }
 
-  async function exportShareCardPng() {
-    const btn = $('btn-export-share-png');
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    const prev = btn.textContent;
-    btn.textContent = t('usage.exporting_card');
+  async function postJson(url, body) {
+    const result = await apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) }).then((response) => response.json());
+    if (!result?.ok) throw new Error(result?.error || 'Request failed');
+    return result;
+  }
+
+  async function sharePng(options) {
+    const card = await fetchShareCardPayload(options);
+    return renderSvgToPngBlob(card.svg, card.svg_width || 920, card.svg_height || 500,
+      card.png_width || 1920, card.png_height || 1080, options.theme);
+  }
+
+  function encodePng(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error);
+      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function exportShareCard(button, format, copy = false) {
+    if (button.disabled) return;
+    button.disabled = true;
+    const options = shareOptions();
     try {
-      const { days, theme, data } = await fetchShareCardPayload(true);
-      const pngBlob = data.png_base64
-        ? base64ToBlob(data.png_base64, 'image/png')
-        : await renderSvgToPngBlob(
-            data.svg,
-            data.svg_width || 920,
-            data.svg_height || 500,
-            data.png_width || 1920,
-            data.png_height || 1080,
-            theme
-          );
-      triggerBlobDownload(pngBlob, `agy-hyper-share-card-${days}d-${theme}.png`);
-      showToast(t('usage.toast_share_png_ok'));
-    } catch (e) {
-      showToast(t('usage.toast_audit_err', { err: String(e?.message || e) }));
+      let pngBase64;
+      if (format === 'png') {
+        const png = sharePng(options);
+        png.catch(() => {});
+        if (copy && navigator.clipboard?.write && window.ClipboardItem) {
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+            showToast(t('deck.copied'));
+            return;
+          } catch {
+            // Some webviews deny clipboard images. Save the same PNG instead.
+          }
+        }
+        pngBase64 = await encodePng(await png);
+      }
+      const receipt = await postJson('/api/audit/share-card/save', { ...options, format, pngBase64 });
+      state.savedShare = receipt;
+      renderShareReceipt();
+      showToast(t(copy ? 'deck.copy_saved' : 'deck.saved', { path: receipt.path }));
+    } catch (error) {
+      showToast(t('usage.toast_audit_err', { err: error.message }));
     } finally {
-      btn.disabled = false;
-      btn.textContent = prev;
+      button.disabled = false;
     }
   }
 
-  async function exportShareCardSvg() {
-    const btn = $('btn-export-share-svg');
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    const prev = btn.textContent;
-    btn.textContent = t('usage.exporting_card');
-    try {
-      const { days, theme, data } = await fetchShareCardPayload(false);
-      const blob = new Blob([data.svg], { type: 'image/svg+xml;charset=utf-8' });
-      triggerBlobDownload(blob, `agy-hyper-share-card-${days}d-${theme}.svg`);
-      showToast(t('usage.toast_share_svg_ok'));
-    } catch (e) {
-      showToast(t('usage.toast_audit_err', { err: String(e?.message || e) }));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = prev;
-    }
+  function renderShareReceipt() {
+    if (!state.savedShare) return;
+    $('share-saved-path').textContent = t('deck.saved', { path: state.savedShare.path });
+    $('share-receipt').classList.remove('hidden');
   }
 
   async function exportAuditSvg() {
@@ -347,16 +369,150 @@
     }
   }
 
+  let petSaving = false;
+  let petEnabled;
+  let quotaPending = false;
+  let quotaCheckedAt = 0;
+
+  function renderPet() {
+    const enabled = petEnabled ?? Boolean(state.lastSnap?.config?.burn_pet_enabled);
+    const hint = t(enabled ? 'deck.pet_on' : 'deck.pet_off');
+    for (const id of ['btn-pet-top', 'btn-pet-engine']) {
+      const button = $(id);
+      button.disabled = petSaving || !state.lastSnap?.config;
+      button.setAttribute('aria-pressed', String(enabled));
+      button.setAttribute('aria-label', hint);
+      button.dataset.tip = hint;
+    }
+    $('btn-pet-engine').textContent = hint;
+  }
+
+  async function togglePet() {
+    if (petSaving) return;
+    const next = !(petEnabled ?? Boolean(state.lastSnap?.config?.burn_pet_enabled));
+    petSaving = true;
+    renderPet();
+    try {
+      await postJson('/api/ui-prefs', { burn_pet_enabled: next });
+      petEnabled = next;
+      showToast(t(next ? 'deck.pet_on' : 'deck.pet_off'));
+      await poll(true);
+      petEnabled = undefined;
+    } catch {
+      showToast(t('deck.pet_failed'));
+    } finally {
+      petSaving = false;
+      renderPet();
+    }
+  }
+
+  async function pollQuota(force = false) {
+    if (quotaPending || (!force && Date.now() - quotaCheckedAt < 180000)) return;
+    quotaPending = true;
+    $('quota-refresh').disabled = true;
+    renderQuotaStatus();
+    try {
+      state.quota = await apiFetch('/api/quota/live' + (force ? '?force=1' : ''), { method: 'GET' })
+        .then((response) => response.json());
+    } catch {
+      state.quota = { available: false, reason: 'command_failed' };
+    } finally {
+      quotaCheckedAt = Date.now();
+      quotaPending = false;
+      $('quota-refresh').disabled = false;
+      renderQuotaStatus();
+    }
+  }
+
+  function renderQuotaStatus() {
+    const result = state.quota;
+    const preview = $('quota-teaser');
+    const results = $('quota-results');
+    const bucketText = (bucket) => {
+      const hours = Math.max(0, (bucket.resetAt - Date.now()) / 3600000);
+      if (!hours || bucket.runwayHours == null) return t('deck.runway_unknown');
+      const runway = Math.max(0, bucket.runwayHours - (Date.now() - result.fetchedAt) / 3600000);
+      return t(runway < hours ? 'deck.runway_risk' : 'deck.runway_ok', { hours: runway.toFixed(1) });
+    };
+    const fragment = document.createDocumentFragment();
+    const line = (parent, tag, text, className) => {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      element.textContent = text;
+      parent.append(element);
+      return element;
+    };
+    if (result?.available && result.buckets?.length) {
+      const lang = window.i18next?.language || 'en';
+      const buckets = result.buckets;
+      const soonest = [...buckets].sort((a, b) => a.remainingPct - b.remainingPct)[0];
+      const name = (bucket) => [...new Set([bucket.familyLabel, bucket.label].filter(Boolean))].join(' · ');
+      preview.textContent = `${name(soonest)} · ${soonest.remainingPct.toFixed(0)}% · ${bucketText(soonest)} →`;
+      for (const bucket of buckets) {
+        const row = line(fragment, 'div', '', 'quota-bucket');
+        const cycle = bucket.cycleHours === 168 ? t('deck.weekly') : bucket.cycleHours === 5 ? t('deck.five_hour') : bucket.mode;
+        line(row, 'strong', [name(bucket), cycle, `${bucket.remainingPct.toFixed(1)}%`].filter(Boolean).join(' · '));
+        const meter = document.createElement('progress');
+        meter.max = 100;
+        meter.value = bucket.remainingPct;
+        meter.setAttribute('aria-label', name(bucket));
+        row.append(meter);
+        line(row, 'div', bucket.resetAt == null ? t('deck.reset_unknown') : t('deck.reset', {
+          time: new Date(bucket.resetAt).toLocaleString(lang),
+          hours: Math.max(0, (bucket.resetAt - Date.now()) / 3600000).toFixed(1),
+        }), 'usage-footnote');
+        line(row, 'div', bucketText(bucket));
+        if (bucket.dayRate && bucket.weekRate) {
+          const rates = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
+          const usd = new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD' });
+          line(row, 'div', t('deck.pace', {
+            day: rates.format(bucket.dayRate.tokensPerHour), week: rates.format(bucket.weekRate.tokensPerHour),
+            dayCost: usd.format(bucket.dayRate.costUsdPerHour), weekCost: usd.format(bucket.weekRate.costUsdPerHour),
+          }), 'usage-footnote');
+        }
+      }
+      line(fragment, 'p', t('deck.wallet', { credits: result.credits ?? '—', resets: result.bankedResets }));
+    } else {
+      preview.textContent = t('deck.quota_heading') + ' →';
+      const reasons = ['missing', 'auth', 'timeout', 'command_failed', 'schema'];
+      const reason = reasons.includes(result?.reason) ? result.reason : 'command_failed';
+      line(fragment, 'p', result ? t('deck.quota_' + reason) : t('deck.quota_loading'), 'usage-footnote');
+    }
+    const flags = result?.attribution;
+    if (flags) {
+      const wrap = line(fragment, 'div', '', 'quota-attribution');
+      const pct = (turns) => Math.round(turns * 100 / flags.turns);
+      line(wrap, 'strong', t('deck.attribution'));
+      line(wrap, 'p', t('deck.attribution_ranges', {
+        productive: `${pct(flags.turns - flags.flaggedMax)}–${pct(flags.turns - flags.flaggedMin)}%`,
+        flagged: `${pct(flags.flaggedMin)}–${pct(flags.flaggedMax)}%`,
+      }));
+      const bar = line(wrap, 'div', '', 'quota-attribution-bar');
+      for (const [className, size] of [
+        ['quota-clean', flags.turns - flags.flaggedMax],
+        ['quota-overlap', flags.flaggedMax - flags.flaggedMin],
+        ['quota-flagged', flags.flaggedMin],
+      ]) {
+        const segment = line(bar, 'span', '', className);
+        segment.style.flexGrow = String(size);
+      }
+      line(wrap, 'p', t('deck.attribution_detail', flags), 'usage-footnote');
+    }
+    results.replaceChildren(fragment);
+  }
+
   function render() {
+    renderPet();
+    renderShareReceipt();
     if (state.lastSnap) renderSnapshot(state.lastSnap, state, triggerRollback, selectSession, toggleTxDiff);
     if (state.lastRadar) renderLiveRadar(state.lastRadar, state, sessionHandlers);
-    if (state.mode === 'sessions') {
+    if (state.tab === 'live' && state.liveView === 'sessions') {
       renderSessionsView(state.lastSessions, state, sessionHandlers);
     }
-    if (state.lastUsage && state.mode === 'pro' && state.proTab === 'usage') {
+    if (state.lastUsage && state.tab === 'burn') {
       renderUsageReport(state.lastUsage, state);
     }
-    if (state.lastAudit && state.mode === 'pro' && state.proTab === 'usage') {
+    if (state.lastAudit && state.tab === 'burn') {
       renderAuditPanel(state.lastAudit);
     }
   }
@@ -365,13 +521,11 @@
     requestAnimationFrame(() => {
       resizeAllCharts();
       try {
-        if (state.mode === 'simple' && state.lastSnap) {
+        if (state.tab === 'live' && state.liveView === 'dashboard' && state.lastSnap) {
           renderHeroChart(state.lastSnap, state.heroTab);
-        } else if (state.mode === 'pro' && state.proTab === 'waterfall' && state.lastSnap) {
           renderWaterfallChart(state.lastSnap.benchmark);
-        } else if (state.mode === 'pro' && state.proTab === 'context' && state.lastSnap) {
           renderFullContextChart(state.lastSnap);
-        } else if (state.mode === 'pro' && state.proTab === 'usage' && state.lastUsage) {
+        } else if (state.tab === 'burn' && state.lastUsage) {
           renderUsageChart(state.lastUsage, state.usageMetric);
         }
       } catch {
@@ -396,6 +550,9 @@
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       el.textContent = t(el.dataset.i18n);
     });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      el.setAttribute('aria-label', t(el.dataset.i18nAria));
+    });
     document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
       el.setAttribute('placeholder', t(el.dataset.i18nPlaceholder));
     });
@@ -403,6 +560,7 @@
 
   function syncLangButtons() {
     const cur = window.i18next?.language || 'en';
+    document.documentElement.lang = cur;
     document.querySelectorAll('.lang-btn[data-lang]').forEach((b) => {
       b.classList.toggle('active', b.dataset.lang === cur);
     });
@@ -478,7 +636,7 @@
       if (!cid) return;
       ackRadarItem(cid);
       state.selectedConvId = cid;
-      setMode('simple');
+      setDeckTab('live', 'dashboard');
       poll(true);
     },
     onJumpAgy: (cid, ev) => {
@@ -557,7 +715,7 @@
   }
 
   async function pollSessions(force = false) {
-    if (state.mode !== 'sessions') return;
+    if (state.tab !== 'live' || state.liveView !== 'sessions') return;
     if (sessionsInFlight && !force) return;
     if (!force && state.lastSessions && Date.now() - lastSessionsFetchMs < 8000) {
       renderSessionsView(state.lastSessions, state, sessionHandlers);
@@ -590,26 +748,41 @@
     }
   }
 
-  function setMode(next) {
-    state.mode = next;
-    $('btn-mode-simple').classList.toggle('active', next === 'simple');
-    $('btn-mode-simple').setAttribute('aria-selected', String(next === 'simple'));
-    const sessBtn = $('btn-mode-sessions');
-    if (sessBtn) {
-      sessBtn.classList.toggle('active', next === 'sessions');
-      sessBtn.setAttribute('aria-selected', String(next === 'sessions'));
+  const deckTabs = ['live', 'burn', 'rewind', 'engine'];
+  const deckLinks = new Map([
+    ['simple', 'live'], ['sessions', 'live'], ['pro', 'burn'], ['usage', 'burn'],
+    ['security', 'rewind'], ['waterfall', 'live'], ['context', 'live'],
+  ]);
+
+  function setDeckTab(tab, liveView = state.liveView, persist = true) {
+    if (!deckTabs.includes(tab)) return;
+    state.tab = tab;
+    state.liveView = liveView;
+    if (persist) localStorage.setItem('agy-hyper-deck-tab', tab);
+    const live = tab === 'live';
+    $('live-controls').classList.toggle('hidden', !live);
+    $('view-live').classList.toggle('hidden', !live || liveView !== 'dashboard');
+    $('view-sessions').classList.toggle('hidden', !live || liveView !== 'sessions');
+    $('view-tools').classList.toggle('hidden', live);
+    $('quota-panel').classList.toggle('hidden', tab !== 'burn');
+    deckTabs.slice(1).forEach((name) => $('view-' + name).classList.toggle('hidden', tab !== name));
+    document.querySelectorAll('[data-deck-tab], [data-live-view]').forEach((button) => {
+      const active = button.dataset.deckTab === tab || button.dataset.liveView === liveView;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    if (state.tab === 'burn') {
+      pollUsage();
+      pollAudit();
+      if (!state.sharePreviewOpen) {
+        state.sharePreviewOpen = true;
+        syncSharePreviewButton();
+        refreshSharePreview();
+      }
     }
-    $('btn-mode-pro').classList.toggle('active', next === 'pro');
-    $('btn-mode-pro').setAttribute('aria-selected', String(next === 'pro'));
-    $('view-simple').classList.toggle('hidden', next !== 'simple');
-    $('view-sessions')?.classList.toggle('hidden', next !== 'sessions');
-    $('view-pro').classList.toggle('hidden', next !== 'pro');
-    if (next === 'sessions') {
-      pollSessions(false);
-    } else if (next === 'pro' && state.proTab === 'usage') {
-      pollUsage(false);
-      pollAudit(false);
-    }
+    if (live && liveView === 'sessions') pollSessions();
+    if (live || tab === 'burn') { renderQuotaStatus(); pollQuota(); }
+    render();
     resizeVisibleCharts();
   }
 
@@ -625,24 +798,8 @@
     }
   }
 
-  function setProTab(tab) {
-    state.proTab = tab;
-    document.querySelectorAll('.pro-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.protab === tab);
-    });
-    ['waterfall', 'context', 'usage', 'engine', 'security'].forEach((name) => {
-      const el = $(`protab-${name}`);
-      if (el) el.classList.toggle('hidden', name !== tab);
-    });
-    if (tab === 'usage' && state.mode === 'pro') {
-      pollUsage(false);
-      pollAudit(false);
-    }
-    resizeVisibleCharts();
-  }
-
   async function pollUsage(force = false) {
-    if (state.mode !== 'pro' || state.proTab !== 'usage') return;
+    if (state.tab !== 'burn') return;
     if (usageInFlight && !force) return;
     if (!force && state.lastUsage && state.lastUsage.window === state.usageWindow && Date.now() - lastUsageFetchMs < 15000) {
       renderUsageReport(state.lastUsage, state);
@@ -679,7 +836,7 @@
       showToast(t('usage.toast_currency', { ccy: code }));
       lastUsageFetchMs = 0;
       poll(true);
-      if (state.mode === 'pro' && state.proTab === 'usage') {
+      if (state.tab === 'burn') {
         pollUsage(true);
       }
     } else {
@@ -818,24 +975,40 @@
     }
   }
 
-  async function triggerRollback(txId, force = false) {
-    const r = await apiFetch('/api/rollback', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tx_id: txId, force }),
-    }).then((x) => x.json()).catch(() => ({ ok: false }));
-
-    if (r.ok) {
-      const res = r.result || {};
-      if (res.skipped_or_conflicts?.length) {
-        showToast(t('shield.toast_conflict', { msg: res.skipped_or_conflicts[0] }));
+  async function triggerRollback(txId, action = 'check') {
+    const checks = state.rollbackChecks;
+    if (checks.get(txId)?.pending) return;
+    if (action === 'cancel') {
+      checks.delete(txId);
+      render();
+      return;
+    }
+    if (action === 'force' && !checks.get(txId)?.requires_force) return;
+    checks.set(txId, { pending: true });
+    render();
+    try {
+      if (action === 'check') {
+        const check = await postJson('/api/rollback', { tx_id: txId, preflight: true });
+        if (!check.result?.preflight) throw new Error(t('deck.rewind_unavailable'));
+        if (check.result.requires_force) {
+          checks.set(txId, check.result);
+          return;
+        }
+      }
+      const out = await postJson('/api/rollback', { tx_id: txId, force: action === 'force' });
+      const result = out.result || {};
+      if (result.skipped_or_conflicts?.length) {
+        showToast(t('shield.toast_conflict', { msg: result.skipped_or_conflicts[0] }));
       } else {
-        const count = (res.restored_files || []).length + (res.removed_created_files || []).length;
+        const count = (result.restored_files || []).length + (result.removed_created_files || []).length;
         showToast(t('shield.toast_restored', { count, tx: txId }));
       }
-      poll(true);
-    } else {
-      showToast(t('shield.toast_rb_err', { err: r.error || 'error' }));
+      await poll(true);
+    } catch (error) {
+      showToast(t('shield.toast_rb_err', { err: error.message }));
+    } finally {
+      if (checks.get(txId)?.pending) checks.delete(txId);
+      render();
     }
   }
 
@@ -885,13 +1058,20 @@
       applyStaticTranslations();
       syncLangButtons();
       syncSharePreviewButton();
+      renderQuotaStatus();
       render();
     });
   });
 
-  $('btn-mode-simple').addEventListener('click', () => { setMode('simple'); render(); });
-  $('btn-mode-sessions')?.addEventListener('click', () => { setMode('sessions'); render(); });
-  $('btn-mode-pro').addEventListener('click', () => { setMode('pro'); render(); });
+  document.querySelectorAll('[data-deck-tab]').forEach((button) => {
+    button.addEventListener('click', () => setDeckTab(button.dataset.deckTab));
+  });
+  document.querySelectorAll('[data-live-view]').forEach((button) => {
+    button.addEventListener('click', () => setDeckTab('live', button.dataset.liveView));
+  });
+  $('quota-teaser').addEventListener('click', () => setDeckTab('burn'));
+  $('quota-refresh').addEventListener('click', () => pollQuota(true));
+  for (const id of ['btn-pet-top', 'btn-pet-engine']) $(id).addEventListener('click', togglePet);
 
   $('btn-radar-recent')?.addEventListener('click', () => {
     state.radarRecentOpen = !state.radarRecentOpen;
@@ -912,7 +1092,7 @@
       showToast(t('radar.sync_titles_toast', { count }));
       setTimeout(() => {
         pollRadar(true);
-        if (state.mode === 'sessions') pollSessions(true);
+        if (state.tab === 'live' && state.liveView === 'sessions') pollSessions(true);
       }, 3200);
     } finally {
       setTimeout(() => {
@@ -989,9 +1169,6 @@
   document.querySelectorAll('.kpi-tab[data-herotab]').forEach((b) =>
     b.addEventListener('click', () => setHeroTab(b.dataset.herotab))
   );
-  document.querySelectorAll('.pro-tab').forEach((b) =>
-    b.addEventListener('click', () => setProTab(b.dataset.protab))
-  );
   initCustomSelect('session-select', {
     options: [{ value: '', label: t('app.session_latest') }],
     value: '',
@@ -1004,8 +1181,7 @@
   });
 
   $('btn-open-usage')?.addEventListener('click', () => {
-    setProTab('usage');
-    setMode('pro');
+    setDeckTab('burn');
   });
 
   initCustomSelect('simple-currency-select', {
@@ -1041,12 +1217,25 @@
     exportAuditSvg();
   });
 
-  $('btn-export-share-png')?.addEventListener('click', () => {
-    exportShareCardPng();
+  $('btn-export-share-png').addEventListener('click', (e) => exportShareCard(e.currentTarget, 'png'));
+  $('btn-export-share-svg').addEventListener('click', (e) => exportShareCard(e.currentTarget, 'svg'));
+  $('btn-copy-share').addEventListener('click', (e) => exportShareCard(e.currentTarget, 'png', true));
+  $('btn-reveal-share').addEventListener('click', async () => {
+    try {
+      await postJson('/api/reveal-file', { path: state.savedShare?.path });
+    } catch (error) {
+      showToast(t('usage.toast_audit_err', { err: error.message }));
+    }
   });
-
-  $('btn-export-share-svg')?.addEventListener('click', () => {
-    exportShareCardSvg();
+  document.querySelectorAll('[data-card-lang]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.shareLang = button.dataset.cardLang;
+      localStorage.setItem('agy-hyper-share-lang', state.shareLang);
+      syncShareLanguage();
+      state.sharePreviewOpen = true;
+      syncSharePreviewButton();
+      refreshSharePreview();
+    });
   });
 
   $('btn-preview-share-card')?.addEventListener('click', () => {
@@ -1164,29 +1353,37 @@
     state.sessionsQuery = qs.get('q');
     if (sessInput) sessInput.value = state.sessionsQuery;
   }
-  if (qs.get('mode') === 'pro') setMode('pro');
-  else if (qs.get('mode') === 'sessions' || qs.get('tab') === 'sessions') setMode('sessions');
+  function restoreDeckLink() {
+    const hash = location.hash.startsWith('#view-') ? location.hash.slice(6) : '';
+    const requested = hash || qs.get('tab') || qs.get('mode') ||
+      localStorage.getItem('agy-hyper-deck-tab') || localStorage.getItem('agy-hyper-mode') ||
+      localStorage.getItem('mode') || 'live';
+    state.radarRecentOpen ||= requested === 'sessions';
+    setDeckTab(deckLinks.get(requested) || (deckTabs.includes(requested) ? requested : 'live'),
+      qs.get('tab') === 'sessions' ? 'sessions' : 'dashboard', false);
+    if (requested === 'waterfall' || requested === 'context') {
+      requestAnimationFrame(() => $('protab-' + requested)?.scrollIntoView());
+    }
+  }
+  window.addEventListener('hashchange', restoreDeckLink);
   if (['context', 'latency', 'cache', 'saved'].includes(qs.get('hero'))) setHeroTab(qs.get('hero'));
-  if (['waterfall', 'context', 'usage', 'engine', 'security'].includes(qs.get('tab'))) setProTab(qs.get('tab'));
 
   initI18n()
     .catch(() => {})
     .finally(() => {
+      restoreDeckLink();
+      syncShareLanguage();
       poll(true);
       pollRadar(true);
-      if (state.mode === 'sessions') {
-        pollSessions(true);
-      } else if (state.mode === 'pro' && state.proTab === 'usage') {
-        pollUsage(false);
-        pollAudit(false);
-      }
       setInterval(() => {
         poll(false);
         pollRadar(false);
       }, 2500);
       setInterval(() => {
-        if (state.mode === 'pro' && state.proTab === 'usage') pollUsage(false);
-        else if (state.mode === 'sessions') pollSessions(false);
+        if (state.tab === 'burn') pollUsage(false);
+        else if (state.tab === 'live' && state.liveView === 'sessions') pollSessions(false);
+        if (state.tab === 'live' || state.tab === 'burn') pollQuota();
+        if (state.tab === 'burn' && !quotaPending) renderQuotaStatus();
       }, 20000);
       setInterval(() => { if (state.lastSnap) renderWarmthMeter(state.lastSnap); }, 1000);
     });

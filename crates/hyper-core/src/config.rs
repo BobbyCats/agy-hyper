@@ -140,6 +140,8 @@ pub struct HyperConfig {
     pub display_currency: String,
     #[serde(default = "default_ui_language")]
     pub ui_language: String,
+    #[serde(default)]
+    pub burn_pet_enabled: bool,
     #[serde(default = "default_radar_glyph_style")]
     pub radar_glyph_style: String,
     #[serde(default = "default_fx_rates")]
@@ -179,6 +181,7 @@ impl Default for HyperConfig {
             enable_update_check: true,
             display_currency: default_currency(),
             ui_language: default_ui_language(),
+            burn_pet_enabled: false,
             radar_glyph_style: default_radar_glyph_style(),
             fx_rates: default_fx_rates(),
             fx_updated_at_ms: None,
@@ -257,6 +260,7 @@ impl HyperConfig {
             "enable_ui_pill" => self.enable_ui_pill = value,
             "enable_watchdog_notify" => self.enable_watchdog_notify = value,
             "enable_radar_sound" => self.enable_radar_sound = value,
+            "burn_pet_enabled" => self.burn_pet_enabled = value,
             "enable_update_check" => self.enable_update_check = value,
             "enable_mcp_read" => self.enable_mcp_read = value,
             "enable_mcp_edit" => self.enable_mcp_edit = value,
@@ -516,6 +520,7 @@ mod tests {
         assert!(legacy.enable_mcp_edit);
         assert!(legacy.enable_mcp_check);
         assert!(legacy.enable_update_check);
+        assert!(!legacy.burn_pet_enabled);
 
         let mut toggled = legacy;
         toggled.set_toggle("enable_update_check", false).unwrap();

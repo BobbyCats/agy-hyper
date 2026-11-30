@@ -62,6 +62,8 @@ pub struct AuditShareCardPayload {
     pub theme: String,
     pub verdict: String,
     pub redacted: bool,
+    #[serde(default)]
+    pub lang: String,
 }
 
 fn uuid_regex() -> &'static Regex {
@@ -323,6 +325,15 @@ pub fn build_anonymized_share_card(report: &BurnAuditReport) -> AnonymizedShareC
 
 /// Render a high-contrast, strictly anonymized Health Badge SVG card (920×500).
 pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
+    render_share_card_svg_with_lang(report, dark, "en")
+}
+
+pub fn render_share_card_svg_with_lang(report: &BurnAuditReport, dark: bool, lang: &str) -> String {
+    let text = |en, zh, ja| match lang {
+        "zh" | "zh-CN" => zh,
+        "ja" => ja,
+        _ => en,
+    };
     let card = build_anonymized_share_card(report);
     let (
         bg,
@@ -341,37 +352,13 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
         logo_bg,
     ) = if dark {
         (
-            "#0B0F17",
-            "#111827",
-            "#1E293B",
-            "#F8FAFC",
-            "#94A3B8",
-            "#38BDF8",
-            "#34D399",
-            "#FBBF24",
-            "#FB7185",
-            "#1E293B",
-            "#064E3B",
-            "#451A03",
-            "#4C0519",
-            "#0F172A",
+            "#0B0F17", "#111827", "#1E293B", "#F8FAFC", "#94A3B8", "#38BDF8", "#34D399", "#FBBF24",
+            "#FB7185", "#1E293B", "#064E3B", "#451A03", "#4C0519", "#0F172A",
         )
     } else {
         (
-            "#F8FAFC",
-            "#FFFFFF",
-            "#CBD5E1",
-            "#0F172A",
-            "#475569",
-            "#0284C7",
-            "#059669",
-            "#B45309",
-            "#BE123C",
-            "#E2E8F0",
-            "#ECFDF5",
-            "#FFFBEB",
-            "#FFF1F2",
-            "#0F172A",
+            "#F8FAFC", "#FFFFFF", "#CBD5E1", "#0F172A", "#475569", "#0284C7", "#059669", "#B45309",
+            "#BE123C", "#E2E8F0", "#ECFDF5", "#FFFBEB", "#FFF1F2", "#0F172A",
         )
     };
 
@@ -480,7 +467,10 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
     };
     let drain_sub = {
         let ctx_part = if card.top_context_share_pct > 0.0 {
-            format!("Context: {} {:.0}%", card.top_context_label, card.top_context_share_pct)
+            format!(
+                "Context: {} {:.0}%",
+                card.top_context_label, card.top_context_share_pct
+            )
         } else {
             "Context mix balanced".to_string()
         };
@@ -500,10 +490,28 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
         fmt_tok_short(card.total_tokens)
     );
 
+    let localized = matches!(lang, "zh" | "zh-CN" | "ja");
+    let cjk = text(
+        SANS_FONT_STACK,
+        "'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif",
+        "'Hiragino Sans', 'Noto Sans CJK JP', 'Yu Gothic', sans-serif",
+    );
     let bar_rows = [
-        ("Orchestrator", card.orchestrator_hit_pct, accent),
-        ("Subagent Spawn", card.executor_spawn_hit_pct, warn),
-        ("Model Switch", card.model_switch_post_hit_pct, err),
+        (
+            text("Orchestrator", "主代理", "オーケストレーター"),
+            card.orchestrator_hit_pct,
+            accent,
+        ),
+        (
+            text("Subagent Spawn", "子代理启动", "サブエージェント起動"),
+            card.executor_spawn_hit_pct,
+            warn,
+        ),
+        (
+            text("Model Switch", "模型切换", "モデル切替"),
+            card.model_switch_post_hit_pct,
+            err,
+        ),
     ];
     let mut profile_svg = String::new();
     for (idx, (label, pct_opt, default_col)) in bar_rows.iter().enumerate() {
@@ -513,7 +521,9 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
                 let w = if *pct <= 0.0 {
                     0.0
                 } else {
-                    ((pct / 100.0) * SHARE_BAR_W).clamp(6.0, SHARE_BAR_W).round()
+                    ((pct / 100.0) * SHARE_BAR_W)
+                        .clamp(6.0, SHARE_BAR_W)
+                        .round()
                 };
                 let c = if *pct >= 80.0 {
                     ok
@@ -531,7 +541,7 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
              \x20 <rect x=\"{bx:.0}\" y=\"{by}\" width=\"{bw:.0}\" height=\"8\" rx=\"4\" fill=\"{track}\"/>\n",
             y = y,
             muted = muted,
-            mono = MONO_FONT_STACK,
+            mono = if localized { cjk } else { MONO_FONT_STACK },
             lbl = xml_escape(label),
             bx = SHARE_BAR_X,
             by = y - 8,
@@ -551,13 +561,122 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
             "  <text x=\"434\" y=\"{y}\" text-anchor=\"end\" fill=\"{fg}\" font-size=\"11\" font-weight=\"600\" font-family=\"{mono}\">{val}</text>\n",
             y = y,
             fg = if pct_opt.is_some() { fg } else { muted },
-            mono = MONO_FONT_STACK,
+            mono = if localized { cjk } else { MONO_FONT_STACK },
             val = xml_escape(&val_txt),
         ));
     }
 
     let takeaway_1 = truncate_ellipsis(&card.takeaway_primary, 64);
     let takeaway_2 = truncate_ellipsis(&card.takeaway_secondary, 66);
+
+    let local_category = match report.top_quota_drain.context_category.as_str() {
+        "file_reads" => text("", "文件读取", "ファイル読み取り"),
+        "command_outputs" => text("", "命令输出", "コマンド出力"),
+        "hyper_tools" => "Hyper MCP",
+        "other_tools" => text("", "其他工具", "その他のツール"),
+        "thinking_text" => text("", "推理与文本", "推論とテキスト"),
+        "user_system" => text("", "用户与系统消息", "ユーザー・システムメッセージ"),
+        _ => text("", "其他", "その他"),
+    };
+    let (header_sub, cache_sub, fe_sub, split_sub, drain_hero, drain_sub, takeaway_1, takeaway_2) =
+        if localized {
+            (
+                format!(
+                    "{}{} · {}{} · {}{} · {}{}",
+                    card.window_days,
+                    text("", "天", "日間"),
+                    card.sessions_analyzed,
+                    text("", " 个会话", " セッション"),
+                    card.total_turns,
+                    text("", " 轮", " ターン"),
+                    fmt_tok_short(card.total_tokens),
+                    text("", " 个词元", " トークン")
+                ),
+                format!(
+                    "{} {} · {} {} · {} {}",
+                    text("", "冷启动", "コールド"),
+                    card.cache_break_turns,
+                    text("", "已节省", "節約"),
+                    fmt_money(card.cache_saved, &card.currency),
+                    text("", "未缓存", "未キャッシュ"),
+                    fmt_money(card.uncached_input_cost, &card.currency)
+                ),
+                card.first_edit_p90_tokens
+                    .or(card.first_edit_p50_tokens)
+                    .map_or_else(
+                        || text("", "期间无代码编辑", "期間内の編集なし").to_string(),
+                        |p90| {
+                            format!(
+                                "P90 {} · {} {}",
+                                fmt_tok_short(p90),
+                                text("", "盲读轮次", "一括読み取り"),
+                                card.blanket_read_turns
+                            )
+                        },
+                    ),
+                format!(
+                    "{} {} · {} {} · {} {}",
+                    text("", "切模", "モデル切替"),
+                    card.model_switch_count,
+                    text("", "分派冷启动", "委譲のコールド開始"),
+                    card.executor_cold_start_turns,
+                    text("", "未缓存", "未キャッシュ"),
+                    fmt_tok_short(card.split_uncached_penalty_tokens)
+                ),
+                if card.top_drain_share_pct > 0.0 && card.top_drain_label == card.top_context_label {
+                    format!("{} · {:.0}%", local_category, card.top_drain_share_pct)
+                } else if card.top_drain_share_pct > 0.0 {
+                    drain_hero
+                } else {
+                    text("", "均衡", "均衡").into()
+                },
+                {
+                    let context = if card.top_context_share_pct > 0.0 {
+                        format!("{} · {:.0}%", local_category, card.top_context_share_pct)
+                    } else {
+                        text("", "上下文分布均衡", "コンテキスト配分は均衡").into()
+                    };
+                    let ttl = card.shortest_ttl_secs
+                        .map_or_else(String::new, |s| format!(" · TTL {s}s"));
+                    context + &ttl
+                },
+                format!(
+                    "{} {:.1}% · {} {}",
+                    text("", "缓存命中", "キャッシュヒット"),
+                    card.cache_hit_pct,
+                    text("", "冷启动", "コールド"),
+                    card.cache_break_turns
+                ),
+                match card.verdict.as_str() {
+                    "BLEEDING" => text(
+                        "",
+                        "限制编辑前的读取范围，减少中途切模。",
+                        "編集前の読み取り範囲を絞り、途中のモデル切替を減らしましょう。",
+                    ),
+                    "WATCH" => text(
+                        "",
+                        "集中分派任务，并在缓存有效期内继续。",
+                        "委譲をまとめ、キャッシュの有効期間内に続けましょう。",
+                    ),
+                    _ => text(
+                        "",
+                        "继续按需读取，保持会话上下文稳定。",
+                        "必要な範囲を読み、セッションの文脈を維持しましょう。",
+                    ),
+                }
+                .into(),
+            )
+        } else {
+            (
+                header_sub, cache_sub, fe_sub, split_sub, drain_hero, drain_sub, takeaway_1,
+                takeaway_2,
+            )
+        };
+    let verdict = match card.verdict.as_str() {
+        "BLEEDING" => text("BLEEDING", "明显浪费", "要改善"),
+        "WATCH" => text("WATCH", "留意", "要観察"),
+        _ => text("HEALTHY", "健康", "良好"),
+    };
 
     let raw_svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{svg_w}\" height=\"{svg_h}\" viewBox=\"0 0 {svg_w} {svg_h}\">\n\
@@ -568,46 +687,56 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
          \x20   <path d=\"M9 9L16 17L9 25H13.2L20.2 17L13.2 9H9Z\" fill=\"#F8FAFC\"/>\n\
          \x20   <path d=\"M16 9L23 17L16 25H20.2L27.2 17L20.2 9H16Z\" fill=\"#38BDF8\"/>\n\
          \x20 </g>\n\
-         \x20 <text x=\"76\" y=\"39\" fill=\"{fg}\" font-size=\"16\" font-weight=\"700\" font-family=\"{sans}\">AGY HYPER · LOCAL AUDIT HEALTH BADGE</text>\n\
+         \x20 <text x=\"76\" y=\"39\" fill=\"{fg}\" font-size=\"16\" font-weight=\"700\" font-family=\"{sans}\">{label_0}</text>\n\
          \x20 <text x=\"76\" y=\"58\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{mono}\">{header_sub}</text>\n\
          \x20 <rect x=\"726\" y=\"20\" width=\"162\" height=\"44\" rx=\"10\" fill=\"{stamp_bg}\" stroke=\"{stamp_stroke}\" stroke-width=\"1.5\"/>\n\
          \x20 <circle cx=\"748\" cy=\"42\" r=\"5\" fill=\"{stamp_fg}\"/>\n\
          \x20 <text x=\"816\" y=\"48\" text-anchor=\"middle\" fill=\"{stamp_fg}\" font-size=\"16\" font-weight=\"700\" letter-spacing=\"1.2\" font-family=\"{mono}\">{verdict}</text>\n\
          \x20 <g>\n\
          \x20   <rect x=\"32\" y=\"84\" width=\"420\" height=\"114\" rx=\"12\" fill=\"{card_bg}\" stroke=\"{border}\"/>\n\
-         \x20   <text x=\"50\" y=\"108\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">CACHE HIT %</text>\n\
+         \x20   <text x=\"50\" y=\"108\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">{label_1}</text>\n\
          \x20   <text x=\"50\" y=\"154\" fill=\"{cache_color}\" font-size=\"36\" font-weight=\"700\" font-family=\"{mono}\">{cache_hero}</text>\n\
          \x20   <text x=\"50\" y=\"180\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{sans}\">{cache_sub}</text>\n\
          \x20   <rect x=\"468\" y=\"84\" width=\"420\" height=\"114\" rx=\"12\" fill=\"{card_bg}\" stroke=\"{border}\"/>\n\
-         \x20   <text x=\"486\" y=\"108\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">FIRST-EDIT BLIND READ P50</text>\n\
+         \x20   <text x=\"486\" y=\"108\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">{label_2}</text>\n\
          \x20   <text x=\"486\" y=\"154\" fill=\"{fe_color}\" font-size=\"36\" font-weight=\"700\" font-family=\"{mono}\">{fe_hero}</text>\n\
          \x20   <text x=\"486\" y=\"180\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{sans}\">{fe_sub}</text>\n\
          \x20   <rect x=\"32\" y=\"212\" width=\"420\" height=\"114\" rx=\"12\" fill=\"{card_bg}\" stroke=\"{border}\"/>\n\
-         \x20   <text x=\"50\" y=\"236\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">SPLIT / SWITCH CACHE DROP</text>\n\
+         \x20   <text x=\"50\" y=\"236\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">{label_3}</text>\n\
          \x20   <text x=\"50\" y=\"282\" fill=\"{split_color}\" font-size=\"36\" font-weight=\"700\" font-family=\"{mono}\">{split_hero}</text>\n\
          \x20   <text x=\"50\" y=\"308\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{sans}\">{split_sub}</text>\n\
          \x20   <rect x=\"468\" y=\"212\" width=\"420\" height=\"114\" rx=\"12\" fill=\"{card_bg}\" stroke=\"{border}\"/>\n\
-         \x20   <text x=\"486\" y=\"236\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">TOP QUOTA DRAIN</text>\n\
+         \x20   <text x=\"486\" y=\"236\" fill=\"{muted}\" font-size=\"11\" font-weight=\"700\" font-family=\"{sans}\">{label_4}</text>\n\
          \x20   <text x=\"486\" y=\"280\" fill=\"{accent}\" font-size=\"26\" font-weight=\"700\" font-family=\"{mono}\">{drain_hero}</text>\n\
          \x20   <text x=\"486\" y=\"308\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{sans}\">{drain_sub}</text>\n\
          \x20 </g>\n\
          \x20 <rect x=\"32\" y=\"342\" width=\"856\" height=\"106\" rx=\"12\" fill=\"{card_bg}\" stroke=\"{border}\"/>\n\
-         \x20 <text x=\"50\" y=\"364\" fill=\"{muted}\" font-size=\"10.5\" font-weight=\"700\" font-family=\"{sans}\">ROLE &amp; TRANSITION CACHE PROFILE</text>\n\
+         \x20 <text x=\"50\" y=\"364\" fill=\"{muted}\" font-size=\"10.5\" font-weight=\"700\" font-family=\"{sans}\">{label_5}</text>\n\
          {profile_svg}\
          \x20 <line x1=\"454\" y1=\"358\" x2=\"454\" y2=\"434\" stroke=\"{border}\" stroke-width=\"1\"/>\n\
-         \x20 <text x=\"474\" y=\"364\" fill=\"{muted}\" font-size=\"10.5\" font-weight=\"700\" font-family=\"{sans}\">ANONYMIZED VERDICT &amp; PRIVACY LOCK</text>\n\
-         \x20 <text x=\"474\" y=\"386\" fill=\"{ok}\" font-size=\"11\" font-weight=\"600\" font-family=\"{mono}\">REDACTED · 0 paths · 0 repos · 0 UUIDs · 0 prompts</text>\n\
+         \x20 <text x=\"474\" y=\"364\" fill=\"{muted}\" font-size=\"10.5\" font-weight=\"700\" font-family=\"{sans}\">{label_6}</text>\n\
+         \x20 <text x=\"474\" y=\"386\" fill=\"{ok}\" font-size=\"11\" font-weight=\"600\" font-family=\"{mono}\">{label_7}</text>\n\
          \x20 <text x=\"474\" y=\"411\" fill=\"{fg}\" font-size=\"12\" font-family=\"{sans}\">{takeaway_1}</text>\n\
          \x20 <text x=\"474\" y=\"431\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{sans}\">{takeaway_2}</text>\n\
-         \x20 <text x=\"32\" y=\"476\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{mono}\">audited locally by agy-hyper · github.com/BobbyCats/agy-hyper</text>\n\
-         \x20 <text x=\"888\" y=\"476\" text-anchor=\"end\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{mono}\">v{ver} · 100% local · zero cloud</text>\n\
+         \x20 <text x=\"32\" y=\"476\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{mono}\">{label_8}</text>\n\
+         \x20 <text x=\"888\" y=\"476\" text-anchor=\"end\" fill=\"{muted}\" font-size=\"11.5\" font-family=\"{mono}\">v{ver} · {label_9}</text>\n\
          </svg>\n",
+        label_0 = text("AGY HYPER · LOCAL AUDIT HEALTH BADGE", "AGY HYPER · 本地用量体检", "AGY HYPER · ローカル利用診断"),
+        label_1 = text("CACHE HIT %", "缓存命中率", "キャッシュヒット率"),
+        label_2 = text("FIRST-EDIT BLIND READ P50", "首改前读取量 P50", "初回編集前の読み取り量 P50"),
+        label_3 = text("SPLIT / SWITCH CACHE DROP", "分派与切模后的缓存跌幅", "委譲・モデル切替後のヒット率低下"),
+        label_4 = text("TOP QUOTA DRAIN", "额度消耗最高的模型", "使用量が最も多いモデル"),
+        label_5 = text("ROLE &amp; TRANSITION CACHE PROFILE", "各角色与切换场景的缓存表现", "役割・切替別キャッシュ実績"),
+        label_6 = text("ANONYMIZED VERDICT &amp; PRIVACY LOCK", "匿名体检结论与隐私保护", "匿名診断とプライバシー保護"),
+        label_7 = text("REDACTED · 0 paths · 0 repos · 0 UUIDs · 0 prompts", "已脱敏 · 无路径、仓库名、会话 ID 或提示词", "匿名化済み · パス・リポジトリ名・会話 ID・プロンプトなし"),
+        label_8 = text("audited locally by agy-hyper · github.com/BobbyCats/agy-hyper", "由 agy-hyper 本地审计 · github.com/BobbyCats/agy-hyper", "agy-hyper によるローカル診断 · github.com/BobbyCats/agy-hyper"),
+        label_9 = text("100% local · zero cloud", "全程本地 · 无云端处理", "すべてローカル処理"),
         svg_w = SHARE_SVG_W,
         svg_h = SHARE_SVG_H,
-        sans = SANS_FONT_STACK,
-        mono = MONO_FONT_STACK,
+        sans = cjk,
+        mono = if localized { cjk } else { MONO_FONT_STACK },
         header_sub = xml_escape(&header_sub),
-        verdict = xml_escape(&card.verdict),
+        verdict = xml_escape(verdict),
         cache_hero = xml_escape(&cache_hero),
         cache_sub = xml_escape(&cache_sub),
         fe_hero = xml_escape(&fe_hero),
@@ -625,7 +754,15 @@ pub fn render_share_card_svg(report: &BurnAuditReport, dark: bool) -> String {
 
 /// Rasterize the anonymized shareable Health Badge card into a 2x Retina 16:9 PNG (1920×1080).
 pub fn render_share_card_png(report: &BurnAuditReport, dark: bool) -> Result<Vec<u8>> {
-    let svg = render_share_card_svg(report, dark);
+    render_share_card_png_with_lang(report, dark, "en")
+}
+
+pub fn render_share_card_png_with_lang(
+    report: &BurnAuditReport,
+    dark: bool,
+    lang: &str,
+) -> Result<Vec<u8>> {
+    let svg = render_share_card_svg_with_lang(report, dark, lang);
     assert_share_card_clean(&svg)?;
     render_svg_to_png_sized(&svg, dark, 2.0, SHARE_SVG_W, SHARE_SVG_H, SHARE_PNG_PAD)
 }
@@ -658,13 +795,38 @@ pub fn encode_base64(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::{
-        build_audit_report_from_parts_with_roles, SessionRoleMeta,
-    };
+    use crate::audit::{build_audit_report_from_parts_with_roles, SessionRoleMeta};
     use crate::bench::{ContextBreakdown, ModelSwitchEvent, SessionBenchmark, SessionSplitStats};
     use crate::config::{HyperConfig, ModelPriceRate};
-    use crate::usage::{ModelTtlEstimate, ModelUsageBreakdown, TtlBucketSummary, UsageWindowReport};
+    use crate::usage::{
+        ModelTtlEstimate, ModelUsageBreakdown, TtlBucketSummary, UsageWindowReport,
+    };
     use std::collections::{BTreeMap, HashMap};
+
+    #[test]
+    fn localized_share_cards_keep_the_privacy_gate() {
+        let report = make_synthetic_report_with_sensitive_inputs();
+        assert_eq!(
+            render_share_card_svg(&report, false),
+            render_share_card_svg_with_lang(&report, false, "en")
+        );
+        for (lang, heading) in [
+            ("en", "CACHE HIT %"),
+            ("zh-CN", "缓存命中率"),
+            ("ja", "キャッシュヒット率"),
+        ] {
+            let svg = render_share_card_svg_with_lang(&report, true, lang);
+            assert!(svg.contains(heading));
+            assert_share_card_clean(&svg).unwrap();
+            assert!(render_share_card_png_with_lang(&report, true, lang)
+                .unwrap()
+                .starts_with(b"\x89PNG"));
+        }
+        assert_eq!(
+            render_share_card_svg_with_lang(&report, true, "zh"),
+            render_share_card_svg_with_lang(&report, true, "zh-CN")
+        );
+    }
 
     fn make_synthetic_report_with_sensitive_inputs() -> BurnAuditReport {
         let orch = SessionBenchmark {

@@ -10,6 +10,9 @@ import net from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { createLiveQuota } from './live-quota.mjs';
+import { MAX_PNG_BYTES, revealShareFile, saveShareFile, shareLanguage } from './share-files.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const LOCALE_CODES = ['en', 'zh-CN', 'ja'];
@@ -591,16 +594,17 @@ async function setToggle(key, value) {
   return { ok: true };
 }
 
-async function rollbackTx(txId, force = false) {
+async function rollbackTx(txId, force = false, preflight = false) {
   try {
-    const resp = await callDaemon({ op: 'rollback_tx', tx_id: txId, force: Boolean(force) }, 4000);
+    const resp = await callDaemon({ op: 'rollback_tx', tx_id: txId, force: Boolean(force), preflight }, 4000);
     if (resp?.status === 'ok') return { ok: true, result: resp.data };
     if (resp?.status === 'err') return { ok: false, error: resp.message };
   } catch {
     // fallback CLI
   }
   const args = ['tx', 'rollback', String(txId)];
-  if (force) args.push('--force');
+  if (preflight) args.push('--preflight');
+  else if (force) args.push('--force');
   const result = await runCliJson(args);
   return { ok: true, result };
 }
@@ -666,7 +670,8 @@ async function getAuditSvg(days = 14, theme = 'dark', tzOffsetMins = 0, share = 
   }
 }
 
-async function getAuditShareCard(days = 14, theme = 'dark', tzOffsetMins = 0, includePng = false) {
+async function getAuditShareCard(days = 14, theme = 'dark', tzOffsetMins = 0, includePng = false, language = 'en') {
+  const lang = shareLanguage(language);
   const d = Number.isFinite(Number(days)) ? Math.max(1, Math.min(90, Math.trunc(Number(days)))) : 14;
   const th = String(theme || 'dark').toLowerCase() === 'light' ? 'light' : 'dark';
   const tz = Number.isFinite(Number(tzOffsetMins)) ? Math.trunc(Number(tzOffsetMins)) : 0;
@@ -681,17 +686,18 @@ async function getAuditShareCard(days = 14, theme = 'dark', tzOffsetMins = 0, in
         tz_offset_mins: tz,
         theme: th,
         include_png: wantPng,
+        lang,
       },
       12000
     );
-    if (resp?.status === 'ok' && resp.data?.svg) {
+    if (resp?.status === 'ok' && resp.data?.svg && (lang === 'en' || resp.data.lang === lang)) {
       return { ok: true, ...resp.data };
     }
   } catch {
     // fall back to CLI share-card export
   }
 
-  const stamp = `${process.pid}-${Date.now()}`;
+  const stamp = `${process.pid}-${randomUUID()}`;
   const tmpSvg = join(tmpdir(), `agy-hyper-share-${stamp}.svg`);
   const tmpPng = join(tmpdir(), `agy-hyper-share-${stamp}.png`);
   try {
@@ -705,6 +711,7 @@ async function getAuditShareCard(days = 14, theme = 'dark', tzOffsetMins = 0, in
       th,
       '--tz-offset-mins',
       String(tz),
+      ...(lang === 'en' ? [] : ['--share-lang', lang]),
       '--share-svg',
       tmpSvg,
       '--json',
@@ -744,6 +751,7 @@ async function getAuditShareCard(days = 14, theme = 'dark', tzOffsetMins = 0, in
       png_width: 1920,
       png_height: 1080,
       theme: th,
+      lang,
       verdict,
       redacted: true,
     };
@@ -944,6 +952,9 @@ async function setCurrency(currency) {
 
 async function setUiPrefs(body = {}) {
   let lastData = null;
+  if (typeof body.burn_pet_enabled === 'boolean') {
+    return setToggle('burn_pet_enabled', body.burn_pet_enabled);
+  }
   if (typeof body.language === 'string' && body.language.trim()) {
     try {
       const resp = await callDaemon({ op: 'set_language', language: body.language.trim() });
@@ -1124,7 +1135,7 @@ async function startSidecarNative() {
 
   app.api('/api/rollback', async (data) => {
     try {
-      return await rollbackTx(data?.tx_id || '', Boolean(data?.force));
+      return await rollbackTx(data?.tx_id || '', Boolean(data?.force), data?.preflight === true);
     } catch (e) {
       return { ok: false, error: String(e?.message || e) };
     }
@@ -1159,10 +1170,16 @@ async function startSidecarNative() {
     }
   }, 'GET');
 
+  for (const [route, handler] of Object.entries(shareFileRoutes)) {
+    app.api(route, (data) => shareFileResponse(handler, data), 'POST');
+  }
+
+  app.api('/api/quota/live', (data) => getLiveQuota(String(data?.force) === '1'), 'GET');
+
   app.api('/api/audit/share-card', async (data) => {
     try {
       const wantPng = data?.includePng === '1' || data?.includePng === 'true' || data?.includePng === true || data?.format === 'png';
-      const card = await getAuditShareCard(data?.days ?? 14, data?.theme || 'dark', data?.tzOffsetMins ?? 0, wantPng);
+      const card = await getAuditShareCard(data?.days ?? 14, data?.theme || 'dark', data?.tzOffsetMins ?? 0, wantPng, data?.lang);
       if (data?.format === 'svg' && card?.ok && card.svg) {
         return new Response(card.svg, {
           contentType: 'image/svg+xml; charset=utf-8',
@@ -1275,21 +1292,34 @@ async function startSidecarNative() {
   app.run();
 }
 
-function readBody(req) {
-  return new Promise((resolve) => {
-    let raw = '';
-    req.on('data', (c) => {
-      raw += c;
-      if (raw.length > 65536) req.destroy();
-    });
-    req.on('end', () => {
-      try {
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch {
-        resolve({});
-      }
-    });
-  });
+const getLiveQuota = createLiveQuota(getUsageSummary, getAuditReport);
+
+const shareFileRoutes = Object.assign(Object.create(null), {
+  '/api/audit/share-card/save': (body) => saveShareFile(body, getAuditShareCard),
+  '/api/reveal-file': revealShareFile,
+});
+
+async function shareFileResponse(handler, body) {
+  try {
+    return await handler(body || {});
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+}
+
+async function readBody(req, maxBytes = 65536) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size <= maxBytes) chunks.push(chunk);
+  }
+  if (size > maxBytes) return null;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString() || '{}') || {};
+  } catch {
+    return {};
+  }
 }
 
 function startStandaloneHttp() {
@@ -1322,6 +1352,22 @@ function startStandaloneHttp() {
     };
 
     try {
+      if (req.method === 'POST' && shareFileRoutes[pathname]) {
+        if (req.headers['sec-fetch-site'] === 'cross-site' || !/^application\/json(?:$|;)/i.test(req.headers['content-type'] || '')) {
+          return sendJson(403, { ok: false, error: 'Local JSON request required' });
+        }
+        const max = pathname.endsWith('/save') ? Math.ceil(MAX_PNG_BYTES / 3) * 4 + 4096 : 65536;
+        const body = await readBody(req, max);
+        if (body === null) return sendJson(413, { ok: false, error: 'Request too large' });
+        const result = await shareFileResponse(shareFileRoutes[pathname], body);
+        return sendJson(result.ok ? 200 : 400, result);
+      }
+      if (pathname === '/api/quota/live' && req.method === 'GET') {
+        if (req.headers['sec-fetch-site'] === 'cross-site') {
+          return sendJson(403, { available: false, reason: 'command_failed' });
+        }
+        return sendJson(200, await getLiveQuota(url.searchParams.get('force') === '1'));
+      }
       if (pathname === '/api/snapshot' && req.method === 'GET') {
         const snap = await getSnapshot(
           url.searchParams.get('conversationId') || '',
@@ -1339,7 +1385,7 @@ function startStandaloneHttp() {
       }
       if (pathname === '/api/rollback' && req.method === 'POST') {
         const body = await readBody(req);
-        return sendJson(200, await rollbackTx(body.tx_id || '', Boolean(body.force)));
+        return sendJson(200, await rollbackTx(body.tx_id || '', Boolean(body.force), body.preflight === true));
       }
       if (pathname === '/api/tx/diff' && req.method === 'GET') {
         return sendJson(
@@ -1376,7 +1422,8 @@ function startStandaloneHttp() {
           url.searchParams.get('days') || '14',
           url.searchParams.get('theme') || 'dark',
           url.searchParams.get('tzOffsetMins') || '0',
-          wantPng
+          wantPng,
+          url.searchParams.get('lang')
         );
         if (fmt === 'svg' && card?.ok && card.svg) {
           res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8', ...NO_CACHE_HEADERS });

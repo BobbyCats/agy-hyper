@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 pub use crate::share_card::{
     assert_share_card_clean, build_anonymized_share_card, encode_base64, render_share_card_png,
-    render_share_card_svg, sanitize_model_family_label, scrub_sensitive_text, AnonymizedShareCard,
+    render_share_card_png_with_lang, render_share_card_svg, render_share_card_svg_with_lang, sanitize_model_family_label, scrub_sensitive_text, AnonymizedShareCard,
     AuditShareCardPayload, SHARE_PNG_PAD, SHARE_SVG_H, SHARE_SVG_W,
 };
 

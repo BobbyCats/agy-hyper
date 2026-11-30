@@ -298,7 +298,7 @@
     return `<div class="tx-diff-drawer">${blocks}</div>`;
   }
 
-  function renderTxList(container, txs, showFull, onRollback, onToggleDiff, openDiffs = {}) {
+  function renderTxList(container, txs, onRollback, onToggleDiff, openDiffs, rollbackChecks) {
     if (!txs?.length) {
       container.innerHTML = `<div class="empty-state">${escapeHtml(t('shield.empty_tx'))}</div>`;
       return;
@@ -317,14 +317,20 @@
         const diffBtn = `<button type="button" class="btn-diff ${diffState ? 'active' : ''}" data-diff="${escapeHtml(tx.tx_id)}">${escapeHtml(
           diffState ? t('shield.diff_hide') : t('shield.diff_btn')
         )}</button>`;
+        const check = rollbackChecks.get(tx.tx_id);
         const undoBtn = tx.rolled_back
           ? `<span class="mono-tag">${escapeHtml(t('shield.undone'))}</span>`
-          : `<button type="button" class="btn-undo" data-undo="${escapeHtml(tx.tx_id)}">${escapeHtml(t('shield.undo_btn'))}</button>`;
+          : `<button type="button" class="btn-undo" data-undo="${escapeHtml(tx.tx_id)}" ${check ? 'disabled' : ''}>${escapeHtml(t(check?.pending ? 'deck.rewind_checking' : 'shield.undo_btn'))}</button>`;
+        const drift = check?.requires_force ? `
+          <div class="tx-preflight inline-alert warn">
+            <strong>${escapeHtml(t('deck.rewind_drift', { count: check.drift_count }))}</strong>
+            <ul>${(check.files || []).filter((file) => file.drifted).map((file) => `<li>${escapeHtml(file.path)}</li>`).join('')}</ul>
+            <button type="button" class="btn-undo" data-undo="${escapeHtml(tx.tx_id)}" data-action="force">${escapeHtml(t('deck.rewind_force'))}</button>
+            <button type="button" class="btn-ghost" data-undo="${escapeHtml(tx.tx_id)}" data-action="cancel">${escapeHtml(t('deck.cancel'))}</button>
+          </div>` : '';
         const tsMs = tx.timestamp_ms || tx.created_at_ms || 0;
         const srcTag = tx.source ? ` · ${tx.source}` : '';
-        const meta = showFull
-          ? `${tx.tx_id} · ${fmtRelTime(tsMs)} · ${rawPaths.length}f${srcTag}`
-          : `${fmtRelTime(tsMs)} · ${rawPaths.length}f${srcTag}`;
+        const meta = `${tx.tx_id} · ${fmtRelTime(tsMs)} · ${rawPaths.length}f${srcTag}`;
         return `
           <div class="tx-card">
             <div class="tx-item">
@@ -334,13 +340,14 @@
               </div>
               <div class="tx-actions">${diffBtn}${undoBtn}</div>
             </div>
+            ${drift}
             ${renderDiffHtml(diffState)}
           </div>`;
       })
       .join('');
 
-    container.querySelectorAll('.btn-undo[data-undo]').forEach((b) => {
-      b.addEventListener('click', () => onRollback(b.dataset.undo, false));
+    container.querySelectorAll('[data-undo]').forEach((b) => {
+      b.addEventListener('click', () => onRollback(b.dataset.undo, b.dataset.action));
     });
     if (onToggleDiff) {
       container.querySelectorAll('.btn-diff[data-diff]').forEach((b) => {
@@ -1274,6 +1281,7 @@
     const secretDot = $('pill-secret').querySelector('i');
     if (secretDot) secretDot.className = cfg.block_secret_files ? 'dot-ok' : 'dot-off';
 
+    $('rewind-safety').textContent = t('shield.' + (cfg.profile || 'balanced') + '_title');
     const txs = snap.transactions || [];
     $('tx-count-badge').textContent = t('shield.tx_count', { count: txs.length });
     const txColBadge = $('tx-collision-badge');
@@ -1297,8 +1305,7 @@
         txColBadge.classList.add('hidden');
       }
     }
-    renderTxList($('simple-tx-list'), txs.slice(0, 4), false, onRollback, onToggleDiff, state.openDiffs);
-    renderTxList($('pro-wal-list'), txs, true, onRollback, onToggleDiff, state.openDiffs);
+    renderTxList($('pro-wal-list'), txs, onRollback, onToggleDiff, state.openDiffs, state.rollbackChecks);
 
     $('wf-p50').textContent = bench?.median_turn_ms ? fmtSec(bench.median_turn_ms) : '—';
     $('wf-p90').textContent = bench?.p90_turn_ms ? fmtSec(bench.p90_turn_ms) : '—';
@@ -1355,9 +1362,11 @@
     renderContextXray(bench);
     renderContextSplit(bench, tree);
     try {
-      if (state.mode === 'simple') renderHeroChart(snap, state.heroTab);
-      if (state.mode === 'pro' && state.proTab === 'waterfall') renderWaterfallChart(bench);
-      if (state.mode === 'pro' && state.proTab === 'context') renderFullContextChart(snap);
+      if (state.tab === 'live' && state.liveView === 'dashboard') {
+        renderHeroChart(snap, state.heroTab);
+        renderWaterfallChart(bench);
+        renderFullContextChart(snap);
+      }
     } catch {
       // keep controls responsive even if a chart frame fails
     }
@@ -1519,7 +1528,7 @@
   function renderLiveRadar(radar, state, handlers = {}) {
     const panel = $('live-radar-strip');
     if (!panel) return;
-    if (!radar || radar.ok === false || state.mode === 'pro') {
+    if (!radar || radar.ok === false) {
       panel.classList.add('hidden');
       return;
     }

@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use hyper_core::ast::outline_source;
 use hyper_core::audit::{
     assert_share_card_clean, build_audit_report, render_audit_png, render_audit_svg,
-    render_share_card_png, render_share_card_svg, BurnAuditReport,
+    render_share_card_png_with_lang, render_share_card_svg_with_lang, BurnAuditReport,
 };
 use hyper_core::bench::{aggregate_sessions, render_waterfall_svg};
 use hyper_core::config::{HyperConfig, Profile};
@@ -115,6 +115,9 @@ enum Commands {
         /// Export an anonymized Health Badge 2x Retina PNG card (1920x1080, pure Rust)
         #[arg(long)]
         share_png: Option<PathBuf>,
+        /// Language for anonymized share cards
+        #[arg(long, default_value = "en", value_parser = ["en", "zh", "zh-CN", "ja"])]
+        share_lang: String,
         /// Card theme for --png / --svg / --share*: dark | light
         #[arg(long, default_value = "dark")]
         theme: String,
@@ -326,7 +329,7 @@ enum ConfigAction {
         name: String,
     },
     Toggle {
-        /// prewarm_tier2 | block_secret_files | allow_custom_argv_checks | enable_ui_pill | enable_watchdog_notify | enable_update_check | enable_mcp_read | enable_mcp_edit | enable_mcp_check | session_naming
+        /// prewarm_tier2 | block_secret_files | allow_custom_argv_checks | enable_ui_pill | enable_watchdog_notify | burn_pet_enabled | enable_update_check | enable_mcp_read | enable_mcp_edit | enable_mcp_check | session_naming
         key: String,
         value: bool,
     },
@@ -476,6 +479,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             share,
             share_svg,
             share_png,
+            share_lang,
             theme,
             tz_offset_mins,
             json,
@@ -487,6 +491,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             share,
             share_svg,
             share_png,
+            &share_lang,
             &theme,
             tz_offset_mins,
             json,
@@ -1958,6 +1963,7 @@ fn handle_audit(
     share: Option<PathBuf>,
     share_svg: Option<PathBuf>,
     share_png: Option<PathBuf>,
+    share_lang: &str,
     theme: &str,
     tz_offset_mins: i32,
     as_json: bool,
@@ -2004,7 +2010,7 @@ fn handle_audit(
             .and_then(|s| s.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
         if is_svg {
-            let svg_xml = render_share_card_svg(&report, dark);
+            let svg_xml = render_share_card_svg_with_lang(&report, dark, share_lang);
             assert_share_card_clean(&svg_xml)?;
             write_output_file(&share_path, svg_xml.as_bytes())?;
             if !as_json {
@@ -2014,7 +2020,7 @@ fn handle_audit(
                 );
             }
         } else {
-            let png_bytes = render_share_card_png(&report, dark)?;
+            let png_bytes = render_share_card_png_with_lang(&report, dark, share_lang)?;
             write_output_file(&share_path, &png_bytes)?;
             if !as_json {
                 println!(
@@ -2026,7 +2032,7 @@ fn handle_audit(
     }
 
     if let Some(svg_path) = share_svg {
-        let svg_xml = render_share_card_svg(&report, dark);
+        let svg_xml = render_share_card_svg_with_lang(&report, dark, share_lang);
         assert_share_card_clean(&svg_xml)?;
         write_output_file(&svg_path, svg_xml.as_bytes())?;
         if !as_json {
@@ -2038,7 +2044,7 @@ fn handle_audit(
     }
 
     if let Some(png_path) = share_png {
-        let png_bytes = render_share_card_png(&report, dark)?;
+        let png_bytes = render_share_card_png_with_lang(&report, dark, share_lang)?;
         write_output_file(&png_path, &png_bytes)?;
         if !as_json {
             println!(
