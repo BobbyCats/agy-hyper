@@ -6,17 +6,15 @@ use crate::protocol::{
 use hyper_core::bench::{analyze_transcript, SessionBenchmark};
 use hyper_core::config::{truncate_utf8_bytes, HyperConfig, Profile};
 use hyper_core::context_pack::{
-    build_context_pack_with_cache, is_pack_fresh, normalize_pack_query_key, AstOutlineCache,
-    ContextPackRequest, ContextPackResult,
+    build_context_pack_with_cache, AstOutlineCache, ContextPackRequest, ContextPackResult,
 };
 use hyper_core::jail::WorkspaceJail;
 use hyper_core::radar::{
     build_radar_compact_summary, build_session_radar, SessionRadarResponse,
 };
-use hyper_core::runner::{discover_presets, run_check, CheckRequest};
 use hyper_core::sessions::{
     collect_descendant_sessions, discover_primary_transcript, discover_session_summaries,
-    resolve_root_conversation_id,
+    is_subagent_cleanly_parked, resolve_root_conversation_id,
 };
 use hyper_core::transcript::{
     inspect_transcript_tail, resolve_transcript_path, HealthLevel, TranscriptPulse,
@@ -42,6 +40,75 @@ const MAX_HANDLES: usize = 64;
 const MAX_HANDLE_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 const MAX_EVENTS: usize = 120;
 const MAX_WATCHED_WORKSPACES: usize = 8;
+const MAX_WORKSPACE_REVS: usize = 32;
+const LIVE_QUOTA_TTL_SECS: u64 = 900;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LiveQuotaSnapshot {
+    pub remaining_pct: Option<f64>,
+    pub family_remaining_pct: HashMap<String, f64>,
+}
+
+struct WatchedWorkspaceEntry {
+    _watcher: RecommendedWatcher,
+    last_accessed_at: Instant,
+    last_accessed_seq: u64,
+}
+
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub fn is_temp_workspace_dir(path: &Path) -> bool {
+    let mut candidates = vec![path.to_path_buf()];
+    let canon = canonical_or_raw(path);
+    if canon != path {
+        candidates.push(canon);
+    }
+
+    let mut temp_roots = vec![
+        PathBuf::from("/tmp"),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/var/folders"),
+        PathBuf::from("/private/var/folders"),
+    ];
+    let sys_tmp = std::env::temp_dir();
+    if sys_tmp.parent().is_some() {
+        let sys_tmp_canon = canonical_or_raw(&sys_tmp);
+        temp_roots.push(sys_tmp);
+        if !temp_roots.contains(&sys_tmp_canon) {
+            temp_roots.push(sys_tmp_canon);
+        }
+    }
+
+    candidates
+        .iter()
+        .any(|cand| temp_roots.iter().any(|root| cand.starts_with(root)))
+}
+
+pub fn is_too_broad_workspace(path: &Path) -> bool {
+    is_too_broad_with_temp_policy(path, false)
+}
+
+fn is_too_broad_with_temp_policy(path: &Path, allow_temp: bool) -> bool {
+    if !path.is_dir() {
+        return true;
+    }
+    let canon = canonical_or_raw(path);
+    if canon.parent().is_none() || path.parent().is_none() {
+        return true;
+    }
+    if dirs::home_dir()
+        .map(|h| canonical_or_raw(&h))
+        .is_some_and(|h| canon == h)
+    {
+        return true;
+    }
+    if !allow_temp && (is_temp_workspace_dir(path) || is_temp_workspace_dir(&canon)) {
+        return true;
+    }
+    false
+}
 
 struct StoredHandle {
     id: String,
@@ -180,6 +247,7 @@ pub type PrewarmLookupParts = (
     InFlightPrewarm,
 );
 
+#[cfg_attr(not(test), allow(dead_code))]
 struct InFlightPrewarmGuard {
     coord: InFlightPrewarm,
     key: PrewarmFlightKey,
@@ -200,20 +268,17 @@ pub struct DaemonState {
     stats: PersistedStats,
     last_stats_flush: Instant,
     workspace_revs: Arc<Mutex<HashMap<String, u64>>>,
-    watchers: HashMap<String, RecommendedWatcher>,
+    workspace_last_used: HashMap<String, u64>,
+    watch_access_seq: u64,
+    watchers: HashMap<String, WatchedWorkspaceEntry>,
     prewarm_cache: Arc<Mutex<HashMap<(String, String), PrewarmedCheck>>>,
-    prewarm_scheduled_rev: Arc<Mutex<HashMap<String, u64>>>,
     in_flight_prewarm: InFlightPrewarm,
     last_check_preset: Arc<Mutex<HashMap<String, String>>>,
     pub bench_cache: Arc<Mutex<BenchCache>>,
     pub usage_cache: Arc<Mutex<UsageLedgerCache>>,
     ast_cache: AstOutlineCache,
-    pack_cache: HashMap<String, (u64, u64, ContextPackResult)>,
-    pack_seq: u64,
-    pack_cache_hits: u64,
-    pack_cache_misses: u64,
     handles: Arc<Mutex<HandleStore>>,
-    last_reported_quota: Arc<Mutex<Option<(Instant, f64)>>>,
+    last_reported_quota: Arc<Mutex<Option<(Instant, LiveQuotaSnapshot)>>>,
     events: VecDeque<AuditEvent>,
 }
 
@@ -336,21 +401,49 @@ impl DaemonState {
             stats,
             last_stats_flush: Instant::now(),
             workspace_revs: Arc::new(Mutex::new(HashMap::new())),
+            workspace_last_used: HashMap::new(),
+            watch_access_seq: 0,
             watchers: HashMap::new(),
             prewarm_cache: Arc::new(Mutex::new(HashMap::new())),
-            prewarm_scheduled_rev: Arc::new(Mutex::new(HashMap::new())),
             in_flight_prewarm: Arc::new((Mutex::new(HashSet::new()), Condvar::new())),
             last_check_preset: Arc::new(Mutex::new(HashMap::new())),
             bench_cache: Arc::new(Mutex::new(BenchCache::default())),
             usage_cache: Arc::new(Mutex::new(UsageLedgerCache::default())),
             ast_cache: AstOutlineCache::default(),
-            pack_cache: HashMap::new(),
-            pack_seq: 0,
-            pack_cache_hits: 0,
-            pack_cache_misses: 0,
             handles: Arc::new(Mutex::new(HandleStore::default())),
             last_reported_quota: Arc::new(Mutex::new(None)),
             events: VecDeque::with_capacity(MAX_EVENTS),
+        }
+    }
+
+    pub fn record_live_quota(
+        &self,
+        remaining_pct: Option<f64>,
+        family_remaining_pct: HashMap<String, f64>,
+    ) {
+        let overall = remaining_pct.filter(|pct| pct.is_finite() && (0.0..=100.0).contains(pct));
+        let cleaned_families: HashMap<String, f64> = family_remaining_pct
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let key = k.trim().to_ascii_lowercase();
+                if !key.is_empty() && v.is_finite() && (0.0..=100.0).contains(&v) {
+                    Some((key, v))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if overall.is_none() && cleaned_families.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.last_reported_quota.lock() {
+            *guard = Some((
+                Instant::now(),
+                LiveQuotaSnapshot {
+                    remaining_pct: overall,
+                    family_remaining_pct: cleaned_families,
+                },
+            ));
         }
     }
 
@@ -359,21 +452,66 @@ impl DaemonState {
             return;
         }
         if let Ok(mut guard) = self.last_reported_quota.lock() {
-            *guard = Some((Instant::now(), pct));
+            let preserved_families = guard
+                .as_ref()
+                .filter(|(ts, _)| ts.elapsed() <= Duration::from_secs(LIVE_QUOTA_TTL_SECS))
+                .map(|(_, snap)| snap.family_remaining_pct.clone())
+                .unwrap_or_default();
+            *guard = Some((
+                Instant::now(),
+                LiveQuotaSnapshot {
+                    remaining_pct: Some(pct),
+                    family_remaining_pct: preserved_families,
+                },
+            ));
         }
     }
 
-    pub fn recent_reported_quota(&self) -> Option<f64> {
+    pub fn recent_live_quota(&self) -> Option<LiveQuotaSnapshot> {
         let guard = self.last_reported_quota.lock().ok()?;
-        let (ts, pct) = (*guard)?;
-        if ts.elapsed() <= Duration::from_secs(900) {
-            Some(pct)
+        let (ts, snap) = guard.as_ref()?;
+        if ts.elapsed() <= Duration::from_secs(LIVE_QUOTA_TTL_SECS) {
+            Some(snap.clone())
         } else {
             None
         }
     }
 
-    /// Strict DELETE-on-write invalidation for `pack_cache`, `ast_cache`, and `prewarm_cache`.
+    pub fn recent_reported_quota(&self) -> Option<f64> {
+        self.recent_live_quota().and_then(|q| q.remaining_pct)
+    }
+
+    /// Strict per-file DELETE-on-write invalidation for `ast_cache`, falling back to
+    /// full workspace invalidation only when `paths` is empty (e.g. directory/git-reset events).
+    pub fn invalidate_paths(&mut self, workspace: &str, paths: &[String]) {
+        if paths.is_empty() {
+            self.invalidate_workspace_caches(workspace);
+            return;
+        }
+        let trimmed = workspace.trim();
+        let ws_raw = Path::new(trimmed);
+        let ws_canon = (!trimmed.is_empty())
+            .then(|| canonical_or_raw(ws_raw))
+            .unwrap_or_else(|| ws_raw.to_path_buf());
+
+        for raw_p in paths {
+            let clean = raw_p.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let p = Path::new(clean);
+            if p.is_absolute() {
+                self.ast_cache.invalidate_path(p);
+            } else if !trimmed.is_empty() {
+                self.ast_cache.invalidate_path(&ws_raw.join(p));
+                if ws_canon != ws_raw {
+                    self.ast_cache.invalidate_path(&ws_canon.join(p));
+                }
+            }
+        }
+    }
+
+    /// Strict DELETE-on-write invalidation for `ast_cache` and `prewarm_cache`.
     /// Never attempts stale in-place patching when workspace files mutate.
     pub fn invalidate_workspace_caches(&mut self, workspace: &str) {
         let trimmed = workspace.trim();
@@ -383,15 +521,6 @@ impl DaemonState {
         let raw_path = Path::new(trimmed);
         let canon_path = fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
         let canon_str = canon_path.display().to_string();
-
-        self.pack_cache.retain(|_, (_, _, pack)| {
-            let p_str = pack.workspace.as_str();
-            let p_path = Path::new(p_str);
-            !(p_str == trimmed
-                || p_str == canon_str
-                || p_path.starts_with(raw_path)
-                || p_path.starts_with(&canon_path))
-        });
 
         self.ast_cache.invalidate_workspace(raw_path);
         if canon_path != raw_path {
@@ -405,7 +534,6 @@ impl DaemonState {
 
     /// Fallback full DELETE invalidation when a rollback/write lacks a workspace path.
     pub fn invalidate_all_caches(&mut self) {
-        self.pack_cache.clear();
         self.ast_cache.clear();
         if let Ok(mut prewarm) = self.prewarm_cache.lock() {
             prewarm.clear();
@@ -414,7 +542,7 @@ impl DaemonState {
 
     #[cfg(test)]
     pub(crate) fn cache_entry_counts(&self) -> (usize, usize) {
-        (self.pack_cache.len(), self.ast_cache.len())
+        (0, self.ast_cache.len())
     }
 
     pub fn flush_stats_now(&mut self) {
@@ -433,7 +561,11 @@ impl DaemonState {
         let workspaces: Vec<(String, u64)> = self
             .workspace_revs
             .lock()
-            .map(|m| {
+            .map(|mut m| {
+                m.retain(|k, _| {
+                    let p = Path::new(k);
+                    p.is_dir() && !is_too_broad_workspace(p)
+                });
                 let mut v: Vec<(String, u64)> = m
                     .iter()
                     .map(|(k, r)| {
@@ -450,7 +582,6 @@ impl DaemonState {
             })
             .unwrap_or_default();
 
-        let prewarm_cached = self.prewarm_cache.lock().map(|m| m.len()).unwrap_or(0);
         let handles_cached = self.handles.lock().map(|h| h.items.len()).unwrap_or(0);
         let avg_latency = if self.stats.total_calls > 0 {
             self.stats.cumulative_tool_ms as f64 / self.stats.total_calls as f64
@@ -465,12 +596,12 @@ impl DaemonState {
             rss_mb: current_rss_mb(),
             active_workspaces: workspaces,
             handles_cached,
-            prewarm_cached,
+            prewarm_cached: 0,
             ast_cache_entries: self.ast_cache.len(),
             ast_cache_hits: self.stats.ast_cache_hits + self.ast_cache.hits,
             ast_cache_misses: self.stats.ast_cache_misses + self.ast_cache.misses,
-            pack_cache_hits: self.stats.pack_cache_hits + self.pack_cache_hits,
-            pack_cache_misses: self.stats.pack_cache_misses + self.pack_cache_misses,
+            pack_cache_hits: 0,
+            pack_cache_misses: 0,
             tool_counts: self.stats.tool_counts.clone(),
             total_calls: self.stats.total_calls,
             total_saved_ms: self.stats.total_saved_ms,
@@ -491,9 +622,33 @@ impl DaemonState {
         detail: String,
         blocked: bool,
     ) {
+        self.record_event_with_paths(
+            kind,
+            workspace,
+            Vec::new(),
+            duration_ms,
+            saved_ms,
+            turns_saved,
+            detail,
+            blocked,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_event_with_paths(
+        &mut self,
+        kind: String,
+        workspace: Option<String>,
+        paths: Vec<String>,
+        duration_ms: u64,
+        saved_ms: u64,
+        turns_saved: u32,
+        detail: String,
+        blocked: bool,
+    ) {
         if !blocked && matches!(kind.as_str(), "wal_capture" | "hyper_edit" | "rollback") {
             if let Some(ws) = workspace.as_deref().filter(|s| !s.trim().is_empty()) {
-                self.invalidate_workspace_caches(ws);
+                self.invalidate_paths(ws, &paths);
             } else if kind == "rollback" {
                 self.invalidate_all_caches();
             }
@@ -528,14 +683,13 @@ impl DaemonState {
         workspace: &str,
         req: &ContextPackRequest,
     ) -> Result<(ContextPackResult, bool), String> {
-        let rev = self.watch_workspace(workspace);
+        let _rev = self.watch_workspace(workspace);
         let jail = WorkspaceJail::new(
             workspace,
             self.config.allow_outside_workspace,
             self.config.block_secret_files,
         )
         .map_err(|e| e.to_string())?;
-        let canonical = jail.root().display().to_string();
 
         let mut norm_req = req.clone();
         norm_req.query = norm_req
@@ -555,48 +709,6 @@ impl DaemonState {
         norm_req.symbols.sort();
         norm_req.symbols.dedup();
 
-        let norm_query_key = normalize_pack_query_key(norm_req.query.as_deref());
-        let mut norm_symbols_key: Vec<String> = norm_req
-            .symbols
-            .iter()
-            .map(|s| s.to_lowercase())
-            .collect();
-        norm_symbols_key.sort();
-        norm_symbols_key.dedup();
-
-        let key_tuple = (
-            &canonical,
-            &norm_query_key,
-            &norm_req.focus_paths,
-            &norm_symbols_key,
-            norm_req.include_outlines,
-            norm_req.include_git,
-            norm_req.max_bytes.clamp(1_500, 8_500),
-        );
-        let key_json = serde_json::to_string(&key_tuple).unwrap_or_default();
-        let cache_key = blake3::hash(key_json.as_bytes()).to_hex().to_string();
-
-        self.pack_seq += 1;
-        let seq = self.pack_seq;
-        let mut stale_hit = false;
-        if let Some((cached_rev, last_used, cached_pack)) = self.pack_cache.get_mut(&cache_key) {
-            if *cached_rev == rev
-                || (!cached_pack.files.is_empty() && is_pack_fresh(&jail, cached_pack))
-            {
-                *cached_rev = rev;
-                *last_used = seq;
-                let res = cached_pack.clone();
-                self.pack_cache_hits += 1;
-                self.maybe_flush_stats();
-                return Ok((res, true));
-            }
-            stale_hit = true;
-        }
-        if stale_hit {
-            self.pack_cache.remove(&cache_key);
-        }
-
-        self.pack_cache_misses += 1;
         let block_secrets = self.config.block_secret_files;
         let pack = build_context_pack_with_cache(
             &jail,
@@ -606,17 +718,6 @@ impl DaemonState {
         )
         .map_err(|e| e.to_string())?;
 
-        if self.pack_cache.len() >= 64 {
-            if let Some(lru_key) = self
-                .pack_cache
-                .iter()
-                .min_by_key(|(_, (_, lu, _))| *lu)
-                .map(|(k, _)| k.clone())
-            {
-                self.pack_cache.remove(&lru_key);
-            }
-        }
-        self.pack_cache.insert(cache_key, (rev, seq, pack.clone()));
         self.maybe_flush_stats();
         Ok((pack, false))
     }
@@ -625,33 +726,92 @@ impl DaemonState {
         let mut s = self.stats.clone();
         s.ast_cache_hits += self.ast_cache.hits;
         s.ast_cache_misses += self.ast_cache.misses;
-        s.pack_cache_hits += self.pack_cache_hits;
-        s.pack_cache_misses += self.pack_cache_misses;
+        s.pack_cache_hits = 0;
+        s.pack_cache_misses = 0;
         s
     }
 
+    fn prune_and_cap_workspace_revs(&mut self) {
+        self.prune_and_cap_workspace_revs_with_temp_policy(false);
+    }
+
+    fn prune_and_cap_workspace_revs_with_temp_policy(&mut self, allow_temp: bool) {
+        self.watchers.retain(|k, _| {
+            let p = Path::new(k);
+            p.is_dir() && !is_too_broad_with_temp_policy(p, allow_temp)
+        });
+        if let Ok(mut map) = self.workspace_revs.lock() {
+            map.retain(|k, _| {
+                let p = Path::new(k);
+                p.is_dir() && !is_too_broad_with_temp_policy(p, allow_temp)
+            });
+            while map.len() > MAX_WORKSPACE_REVS {
+                let evict = map
+                    .keys()
+                    .min_by_key(|k| {
+                        let in_watchers = u8::from(self.watchers.contains_key(*k));
+                        let used_seq = self.workspace_last_used.get(*k).copied().unwrap_or(0);
+                        (in_watchers, used_seq, (*k).clone())
+                    })
+                    .cloned();
+                let Some(key) = evict else {
+                    break;
+                };
+                map.remove(&key);
+                self.workspace_last_used.remove(&key);
+            }
+            self.workspace_last_used.retain(|k, _| map.contains_key(k));
+        }
+    }
+
+    fn next_watch_access_seq(&mut self, canonical: &str) -> u64 {
+        self.watch_access_seq = self.watch_access_seq.saturating_add(1);
+        let seq = self.watch_access_seq;
+        self.workspace_last_used.insert(canonical.to_string(), seq);
+        seq
+    }
+
     pub fn watch_workspace(&mut self, workspace: &str) -> u64 {
-        let canonical = fs::canonicalize(workspace)
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| workspace.to_string());
+        self.watch_workspace_with_temp_policy(workspace, false)
+    }
+
+    pub(crate) fn watch_workspace_with_temp_policy(
+        &mut self,
+        workspace: &str,
+        allow_temp_for_test: bool,
+    ) -> u64 {
+        self.prune_and_cap_workspace_revs_with_temp_policy(allow_temp_for_test);
+
+        let raw_path = Path::new(workspace.trim());
+        if !raw_path.is_dir() || is_too_broad_with_temp_policy(raw_path, allow_temp_for_test) {
+            return 0;
+        }
+        let canonical_path = canonical_or_raw(raw_path);
+        if is_too_broad_with_temp_policy(&canonical_path, allow_temp_for_test) {
+            return 0;
+        }
+        let canonical = canonical_path.display().to_string();
+        let seq = self.next_watch_access_seq(&canonical);
 
         let rev = {
             let mut map = self.workspace_revs.lock().unwrap();
             *map.entry(canonical.clone()).or_insert(1)
         };
+        self.prune_and_cap_workspace_revs_with_temp_policy(allow_temp_for_test);
 
-        // Never recursively attach OS file watchers to `$HOME` or filesystem root `/`
-        // (prevents Linux inotify exhaustion and constant cache thrashing from user caches).
-        let is_too_broad = Path::new(&canonical).parent().is_none()
-            || dirs::home_dir()
-                .and_then(|h| fs::canonicalize(h).ok())
-                .is_some_and(|h| Path::new(&canonical) == h);
-        if is_too_broad || self.watchers.contains_key(&canonical) {
+        if let Some(entry) = self.watchers.get_mut(&canonical) {
+            entry.last_accessed_at = Instant::now();
+            entry.last_accessed_seq = seq;
             return rev;
         }
 
         if self.watchers.len() >= MAX_WATCHED_WORKSPACES {
-            if let Some(evict_key) = self.watchers.keys().next().cloned() {
+            if let Some(evict_key) = self
+                .watchers
+                .iter()
+                .min_by_key(|(_, entry)| (entry.last_accessed_at, entry.last_accessed_seq))
+                .map(|(k, _)| k.clone())
+            {
                 self.watchers.remove(&evict_key);
             }
         }
@@ -676,32 +836,57 @@ impl DaemonState {
                 .watch(Path::new(&canonical), RecursiveMode::Recursive)
                 .is_ok()
             {
-                self.watchers.insert(canonical, watcher);
+                self.watchers.insert(
+                    canonical,
+                    WatchedWorkspaceEntry {
+                        _watcher: watcher,
+                        last_accessed_at: Instant::now(),
+                        last_accessed_seq: seq,
+                    },
+                );
             }
         }
         rev
     }
 
     pub fn bump_workspace_rev(&mut self, workspace: &str) -> u64 {
-        let canonical = fs::canonicalize(workspace)
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| workspace.to_string());
+        self.prune_and_cap_workspace_revs();
+
+        let raw_path = Path::new(workspace.trim());
+        if !raw_path.is_dir() || is_too_broad_workspace(raw_path) {
+            return 0;
+        }
+        let canonical_path = canonical_or_raw(raw_path);
+        if is_too_broad_workspace(&canonical_path) {
+            return 0;
+        }
+        let canonical = canonical_path.display().to_string();
+        let seq = self.next_watch_access_seq(&canonical);
+        if let Some(entry) = self.watchers.get_mut(&canonical) {
+            entry.last_accessed_at = Instant::now();
+            entry.last_accessed_seq = seq;
+        }
+
         let rev = {
             let mut map = self.workspace_revs.lock().unwrap();
-            let entry = map.entry(canonical.clone()).or_insert(1);
+            let entry = map.entry(canonical).or_insert(1);
             *entry += 1;
             *entry
         };
-        self.schedule_tier2_prewarm(&canonical, rev);
+        self.prune_and_cap_workspace_revs();
         rev
     }
 
     /// Strict DELETE-on-write hook for explicit edit/write/rollback notifications:
-    /// removes `pack_cache`, `ast_cache`, and `prewarm_cache` entries for `workspace`
+    /// invalidates only `paths` from `ast_cache` when provided, or the full workspace when empty,
     /// before bumping the workspace revision.
-    pub fn notify_write(&mut self, workspace: &str) -> u64 {
-        self.invalidate_workspace_caches(workspace);
+    pub fn notify_write_paths(&mut self, workspace: &str, paths: &[String]) -> u64 {
+        self.invalidate_paths(workspace, paths);
         self.bump_workspace_rev(workspace)
+    }
+
+    pub fn notify_write(&mut self, workspace: &str) -> u64 {
+        self.notify_write_paths(workspace, &[])
     }
 
     pub fn record_check_target(&mut self, workspace: &str, preset: &str) {
@@ -718,122 +903,8 @@ impl DaemonState {
         }
     }
 
-    pub fn schedule_tier2_prewarm(&self, canonical_ws: &str, target_rev: u64) {
-        if !self.config.prewarm_tier2 {
-            return;
-        }
-        let ws_path = PathBuf::from(canonical_ws);
-        let presets = discover_presets(&ws_path);
-        let preferred_id = self
-            .last_check_preset
-            .lock()
-            .ok()
-            .and_then(|m| m.get(canonical_ws).cloned());
-        let Some(preset) = preferred_id
-            .as_deref()
-            .and_then(|id| presets.iter().find(|p| p.id == id && p.read_only_safe))
-            .or_else(|| presets.iter().find(|p| p.read_only_safe))
-            .cloned()
-        else {
-            return;
-        };
-
-        {
-            let mut sched = self.prewarm_scheduled_rev.lock().unwrap();
-            if sched.get(canonical_ws).copied().unwrap_or(0) >= target_rev {
-                return;
-            }
-            sched.insert(canonical_ws.to_string(), target_rev);
-        }
-
-        let revs = self.workspace_revs.clone();
-        let cache = self.prewarm_cache.clone();
-        let handles = self.handles.clone();
-        let cfg = self.config.clone();
-        let ws_key = canonical_ws.to_string();
-        let preset_id = preset.id.clone();
-        let flight_key = (ws_key.clone(), preset_id.clone(), target_rev);
-        {
-            let (lock, _) = &*self.in_flight_prewarm;
-            let Ok(mut in_flight) = lock.lock() else {
-                return;
-            };
-            if !in_flight.insert(flight_key.clone()) {
-                return;
-            }
-        }
-        let flight_guard = InFlightPrewarmGuard {
-            coord: self.in_flight_prewarm.clone(),
-            key: flight_key,
-        };
-
-        std::thread::spawn(move || {
-            let _flight_guard = flight_guard;
-            std::thread::sleep(Duration::from_millis(250));
-            let cur_rev = revs
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&ws_key).copied())
-                .unwrap_or(0);
-            if cur_rev != target_rev {
-                return;
-            }
-            let Ok(jail) =
-                WorkspaceJail::new(&ws_key, cfg.allow_outside_workspace, cfg.block_secret_files)
-            else {
-                return;
-            };
-            let req = CheckRequest {
-                preset: Some(preset_id.clone()),
-                argv: None,
-                timeout_secs: 45,
-                cwd: None,
-                idle_timeout_secs: None,
-                fail_fast: None,
-            };
-            let Ok(res) = run_check(&jail, &cfg, &req, None) else {
-                return;
-            };
-            let rev_after = revs
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&ws_key).copied())
-                .unwrap_or(0);
-            if rev_after != target_rev {
-                return;
-            }
-            let spill_handle = if res.digest.truncated && !res.full_captured_log.is_empty() {
-                handles
-                    .lock()
-                    .ok()
-                    .map(|mut h| h.store(res.command_display.clone(), res.full_captured_log).handle_id)
-            } else {
-                None
-            };
-            let entry = PrewarmedCheck {
-                workspace: ws_key.clone(),
-                preset: preset_id.clone(),
-                workspace_rev: target_rev,
-                command_display: res.command_display,
-                exit_code: res.exit_code,
-                duration_ms: res.duration_ms,
-                total_output_bytes: res.total_output_bytes,
-                summary_lines: res.digest.summary_lines,
-                toc_hint: res.digest.toc_hint,
-                truncated: res.digest.truncated,
-                spill_handle,
-                completed_ts_ms: now_ms(),
-            };
-            if let Ok(mut map) = cache.lock() {
-                if map.len() >= 16 {
-                    if let Some(old_k) = map.keys().next().cloned() {
-                        map.remove(&old_k);
-                    }
-                }
-                map.insert((ws_key, preset_id), entry);
-            }
-        });
-    }
+    /// Background `prewarm_tier2` fan-out is disabled to eliminate wasted background CPU/IO.
+    pub fn schedule_tier2_prewarm(&self, _canonical_ws: &str, _target_rev: u64) {}
 
     pub fn prewarm_lookup_parts(&self) -> PrewarmLookupParts {
         (
@@ -843,15 +914,8 @@ impl DaemonState {
         )
     }
 
-    pub fn lookup_prewarm(&self, workspace: &str, preset: &str) -> Option<PrewarmedCheck> {
-        lookup_prewarm_coalesced(
-            &self.workspace_revs,
-            &self.prewarm_cache,
-            &self.in_flight_prewarm,
-            workspace,
-            preset,
-            Duration::from_secs(25),
-        )
+    pub fn lookup_prewarm(&self, _workspace: &str, _preset: &str) -> Option<PrewarmedCheck> {
+        None
     }
 
     pub fn store_handle(&mut self, label: String, content: String) -> HandleStored {
@@ -968,14 +1032,17 @@ impl DaemonState {
 
     pub fn record_rollback(&mut self, tx_id: &str, res: &RollbackResult) {
         let ws_opt = (!res.workspace_root.trim().is_empty()).then(|| res.workspace_root.clone());
+        let mut changed_paths: Vec<String> = res.restored_files.clone();
+        changed_paths.extend(res.removed_created_files.iter().cloned());
         if let Some(ws) = ws_opt.as_deref() {
-            self.notify_write(ws);
+            self.notify_write_paths(ws, &changed_paths);
         } else {
             self.invalidate_all_caches();
         }
-        self.record_event(
+        self.record_event_with_paths(
             "rollback".into(),
             ws_opt,
+            changed_paths,
             2,
             0,
             0,
@@ -1063,12 +1130,31 @@ fn severity_rank(sev: &str) -> u8 {
     }
 }
 
+pub fn quota_family_for_model(model: Option<&str>) -> Option<&'static str> {
+    let m = model?.trim().to_ascii_lowercase();
+    if m.is_empty() {
+        return None;
+    }
+    if m.contains("gemini") {
+        Some("gemini")
+    } else if m.contains("claude")
+        || m.contains("gpt")
+        || m.contains("opus")
+        || m.contains("sonnet")
+        || m.contains("haiku")
+    {
+        Some("claude-gpt")
+    } else {
+        None
+    }
+}
+
 /// Pure, single-source-of-truth live quota-bleed & orchestrator alert evaluator for `CockpitSnapshot`.
 pub fn evaluate_live_quota_alerts(
     pulse: Option<&TranscriptPulse>,
     benchmark: Option<&SessionBenchmark>,
     session_tree: Option<&SessionTreeSummary>,
-    cached_cli_quota_pct: Option<f64>,
+    cached_cli_quota: Option<&LiveQuotaSnapshot>,
 ) -> (Vec<QuotaAlert>, bool) {
     let selected_id = pulse.map(|p| p.conversation_id.clone());
 
@@ -1246,9 +1332,19 @@ pub fn evaluate_live_quota_alerts(
     }
 
     // 5. Low quota & Banked Quota Reset threshold awareness (< 20% reported remaining, agy v1.5.20+)
-    let effective_quota_pct = pulse
-        .and_then(|p| p.quota_remaining_pct)
-        .or(cached_cli_quota_pct);
+    // Live CLI quota overrides stale transcript `[quota]` regex notices.
+    // Match active session model family first, then overall live `remaining_pct`, then transcript fallback.
+    let active_family = quota_family_for_model(root_model);
+    let live_cli_pct = cached_cli_quota.and_then(|lq| {
+        active_family
+            .and_then(|fam| lq.family_remaining_pct.get(fam).copied())
+            .filter(|pct| pct.is_finite() && (0.0..=100.0).contains(pct))
+            .or_else(|| {
+                lq.remaining_pct
+                    .filter(|pct| pct.is_finite() && (0.0..=100.0).contains(pct))
+            })
+    });
+    let effective_quota_pct = live_cli_pct.or_else(|| pulse.and_then(|p| p.quota_remaining_pct));
     if let Some(pct) = effective_quota_pct {
         if pct.is_finite() && (0.0..BANKED_RESET_QUOTA_THRESHOLD_PCT).contains(&pct) {
             let rounded = (pct * 10.0).round() / 10.0;
@@ -1366,7 +1462,7 @@ pub fn build_cockpit_snapshot_with_context(
     conversation_id: Option<&str>,
     transcript_path: Option<&str>,
     cached_radar: Option<&SessionRadarResponse>,
-    cached_cli_quota_pct: Option<f64>,
+    cached_cli_quota: Option<&LiveQuotaSnapshot>,
 ) -> CockpitSnapshot {
     let all_sessions = discover_session_summaries(60);
     let tpath = resolve_transcript_path(transcript_path, conversation_id)
@@ -1564,7 +1660,8 @@ pub fn build_cockpit_snapshot_with_context(
                 .unwrap_or(0);
             let idle_secs = snap_now_ms.saturating_sub(child.mtime_ms) / 1000;
             let error_loop = is_error_loop_subagent(child.active, consecutive_error_streak);
-            let stalled = !error_loop && is_stalled_subagent(child.active, idle_secs);
+            let cleanly_parked = !error_loop && is_subagent_cleanly_parked(cp);
+            let stalled = !error_loop && !cleanly_parked && is_stalled_subagent(child.active, idle_secs);
             if child.active {
                 active_subagents += 1;
             }
@@ -1750,7 +1847,7 @@ pub fn build_cockpit_snapshot_with_context(
         pulse.as_ref(),
         benchmark.as_ref(),
         session_tree.as_ref(),
-        cached_cli_quota_pct,
+        cached_cli_quota,
     );
 
     let radar_compact_base = if let Some(radar_resp) = cached_radar {
@@ -1874,7 +1971,10 @@ pub fn count_unhealthy_active_children(parent_conv_id: &str, config: &HyperConfi
         let streak = inspect_transcript_tail(&child.transcript_path, config)
             .map(|p| p.consecutive_error_streak)
             .unwrap_or(0);
-        if streak >= 3 || idle_secs >= STALLED_SUBAGENT_IDLE_SECS {
+        if streak >= 3
+            || (idle_secs >= STALLED_SUBAGENT_IDLE_SECS
+                && !is_subagent_cleanly_parked(&child.transcript_path))
+        {
             bad += 1;
         }
     }
@@ -2127,114 +2227,9 @@ mod tests {
     }
 
     #[test]
-    fn pack_cache_normalizes_query_survives_unrelated_rev_bump_and_invalidates_on_mutation() {
+    fn per_file_ast_cache_invalidation_preserves_siblings_and_supports_broad_fallback() {
         let tmp = std::env::temp_dir().join(format!(
-            "agy-hyper-pack-freshness-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join("src")).unwrap();
-        fs::write(
-            tmp.join("src/alpha.rs"),
-            "pub fn validate_alpha(x: u32) -> u32 {\n    x + 1\n}\n",
-        )
-        .unwrap();
-        fs::write(
-            tmp.join("src/unrelated.rs"),
-            "pub fn touch_other() -> bool {\n    true\n}\n",
-        )
-        .unwrap();
-
-        let mut state = DaemonState::new();
-        state.config.prewarm_tier2 = false;
-        state.config.allow_outside_workspace = false;
-        state.config.block_secret_files = true;
-        let ws = tmp.to_str().unwrap();
-
-        // 1. Initial call populates pack_cache at rev 1
-        let req1 = ContextPackRequest {
-            query: Some("validate alpha".into()),
-            focus_paths: vec!["src/alpha.rs".into()],
-            symbols: vec!["VALIDATE_ALPHA".into()],
-            include_outlines: true,
-            include_git: false,
-            max_bytes: 8200,
-        };
-        let (pack1, hit1) = state.pack_context(ws, &req1).unwrap();
-        assert!(!hit1);
-        assert_eq!(state.pack_cache_misses, 1);
-        assert_eq!(state.pack_cache_hits, 0);
-        assert!(pack1.compact_markdown.contains("x + 1"));
-
-        // 2. Reordered / punctuated query & different symbol casing hits the same normalized cache key
-        let req_reordered = ContextPackRequest {
-            query: Some("ALPHA, validate!".into()),
-            focus_paths: vec!["src/alpha.rs".into()],
-            symbols: vec!["validate_alpha".into()],
-            include_outlines: true,
-            include_git: false,
-            max_bytes: 8200,
-        };
-        let (_, hit_reordered) = state.pack_context(ws, &req_reordered).unwrap();
-        assert!(hit_reordered);
-        assert_eq!(state.pack_cache_hits, 1);
-
-        // 3. Mutate an unrelated file and bump workspace_rev -> packed file is untouched, so is_pack_fresh hits and promotes cached_rev!
-        let rev_before_unrelated = state
-            .pack_cache
-            .values()
-            .next()
-            .map(|(crev, _, _)| *crev)
-            .unwrap_or(1);
-        fs::write(
-            tmp.join("src/unrelated.rs"),
-            "pub fn touch_other() -> bool {\n    false // mutated unrelated file\n}\n",
-        )
-        .unwrap();
-        let rev2 = state.bump_workspace_rev(ws);
-        assert!(rev2 > rev_before_unrelated);
-
-        let (_, hit_after_unrelated) = state.pack_context(ws, &req1).unwrap();
-        assert!(
-            hit_after_unrelated,
-            "pack_cache must survive unrelated workspace_rev bump when packed files are fresh"
-        );
-        assert_eq!(state.pack_cache_hits, 2);
-        assert!(
-            state.pack_cache.values().all(|(crev, _, _)| *crev >= rev2),
-            "cached_rev must be promoted to current rev on freshness-validated hit"
-        );
-
-        // 4. Mutate the packed file and bump workspace_rev -> freshness check invalidates and rebuilds
-        let rev_before_mutated = state
-            .pack_cache
-            .values()
-            .next()
-            .map(|(crev, _, _)| *crev)
-            .unwrap_or(rev2);
-        fs::write(
-            tmp.join("src/alpha.rs"),
-            "pub fn validate_alpha(x: u32) -> u32 {\n    x.saturating_add(42)\n}\n",
-        )
-        .unwrap();
-        let rev3 = state.bump_workspace_rev(ws);
-        assert!(rev3 > rev_before_mutated);
-
-        let (pack_mutated, hit_after_mutation) = state.pack_context(ws, &req1).unwrap();
-        assert!(
-            !hit_after_mutation,
-            "pack_cache must invalidate when a packed file mutates"
-        );
-        assert_eq!(state.pack_cache_misses, 2);
-        assert!(pack_mutated.compact_markdown.contains("saturating_add(42)"));
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn delete_on_write_evicts_pack_and_ast_caches_on_edit_wal_capture_and_rollback() {
-        let tmp = std::env::temp_dir().join(format!(
-            "agy-hyper-delete-on-write-test-{}",
+            "agy-hyper-per-file-ast-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&tmp);
@@ -2248,13 +2243,17 @@ mod tests {
         )
         .unwrap();
         fs::write(
+            ws_a.join("src/mod_a_sib.rs"),
+            "pub fn compute_sib(v: u32) -> u32 {\n    v + 3\n}\n",
+        )
+        .unwrap();
+        fs::write(
             ws_b.join("src/mod_b.rs"),
             "pub fn compute_b(v: u32) -> u32 {\n    v + 9\n}\n",
         )
         .unwrap();
 
         let mut state = DaemonState::new();
-        state.config.prewarm_tier2 = false;
         state.config.allow_outside_workspace = false;
         state.config.block_secret_files = true;
         let ws_a_str = ws_a.to_str().unwrap();
@@ -2268,6 +2267,14 @@ mod tests {
             include_git: false,
             max_bytes: 8200,
         };
+        let req_sib = ContextPackRequest {
+            query: Some("compute_sib".into()),
+            focus_paths: vec!["src/mod_a_sib.rs".into()],
+            symbols: vec!["compute_sib".into()],
+            include_outlines: true,
+            include_git: false,
+            max_bytes: 8200,
+        };
         let req_b = ContextPackRequest {
             query: Some("compute_b".into()),
             focus_paths: vec!["src/mod_b.rs".into()],
@@ -2277,48 +2284,56 @@ mod tests {
             max_bytes: 8200,
         };
 
-        // Populate both workspaces in pack_cache and ast_cache.
+        // Populate AST cache for mod_a, mod_a_sib, and ws_b/mod_b.
         let (_, hit_a1) = state.pack_context(ws_a_str, &req_a).unwrap();
+        let (_, hit_s1) = state.pack_context(ws_a_str, &req_sib).unwrap();
         let (_, hit_b1) = state.pack_context(ws_b_str, &req_b).unwrap();
-        assert!(!hit_a1 && !hit_b1);
-        let (packs_before, asts_before) = state.cache_entry_counts();
-        assert_eq!(packs_before, 2);
-        assert!(asts_before >= 2);
+        assert!(!hit_a1 && !hit_s1 && !hit_b1);
+        let asts_before = state.cache_entry_counts().1;
+        assert!(asts_before >= 3);
+        let status = state.engine_status();
+        assert_eq!(status.pack_cache_hits, 0);
+        assert_eq!(status.pack_cache_misses, 0);
 
-        // 1. Explicit write notification (`hyper_edit` / `PostToolUse` NotifyChange) DELETES ws_a entries while keeping ws_b intact.
-        // Same-length byte edit (`v + 1` -> `v + 2`) must still be freshly read after DELETE-on-write!
+        // 1. Per-file invalidation removes ONLY src/mod_a.rs, keeping src/mod_a_sib.rs and ws_b cached.
         fs::write(
             ws_a.join("src/mod_a.rs"),
             "pub fn compute_a(v: u32) -> u32 {\n    v + 2\n}\n",
         )
         .unwrap();
-        state.notify_write(ws_a_str);
-        let (packs_after_edit, asts_after_edit) = state.cache_entry_counts();
-        assert_eq!(packs_after_edit, 1, "ws_a pack_cache entry must be deleted on write");
-        assert!(asts_after_edit < asts_before, "ws_a ast_cache entry must be deleted on write");
+        state.notify_write_paths(ws_a_str, &["src/mod_a.rs".into()]);
+        assert_eq!(
+            state.cache_entry_counts().1,
+            asts_before - 1,
+            "per-file write must evict only the modified file from ast_cache"
+        );
 
-        let (pack_a2, hit_a2) = state.pack_context(ws_a_str, &req_a).unwrap();
-        assert!(!hit_a2, "re-packing ws_a after notify_write must miss deleted cache");
+        let hits_before_sib = state.ast_cache.hits;
+        let _ = state.pack_context(ws_a_str, &req_sib).unwrap();
+        assert!(
+            state.ast_cache.hits > hits_before_sib,
+            "unmodified sibling src/mod_a_sib.rs must remain cached in ast_cache"
+        );
+        let (pack_a2, _) = state.pack_context(ws_a_str, &req_a).unwrap();
         assert!(pack_a2.compact_markdown.contains("v + 2"));
-        let (_, hit_b2) = state.pack_context(ws_b_str, &req_b).unwrap();
-        assert!(hit_b2, "unrelated workspace ws_b cache must remain warm");
 
-        // 2. Native capture (`PostToolUse` wal_capture event) DELETES ws_a entries.
-        state.record_event(
+        // 2. Per-file wal_capture event removes only the listed path.
+        let asts_before_wal = state.cache_entry_counts().1;
+        state.record_event_with_paths(
             "wal_capture".into(),
             Some(ws_a_str.to_string()),
+            vec!["src/mod_a.rs".into()],
             1,
             0,
             0,
             "captured edit_file".into(),
             false,
         );
-        let (packs_after_wal, _) = state.cache_entry_counts();
-        assert_eq!(packs_after_wal, 1, "wal_capture must delete ws_a pack_cache");
+        assert_eq!(state.cache_entry_counts().1, asts_before_wal - 1);
 
-        // 3. Rollback event (`record_rollback`) DELETES ws_a entries.
+        // 3. Rollback event invalidates only restored_files, preserving siblings.
         let _ = state.pack_context(ws_a_str, &req_a).unwrap();
-        assert_eq!(state.cache_entry_counts().0, 2);
+        let asts_before_rb = state.cache_entry_counts().1;
         state.record_rollback(
             "tx_test_1",
             &RollbackResult {
@@ -2329,9 +2344,14 @@ mod tests {
                 skipped_or_conflicts: vec![],
             },
         );
-        assert_eq!(state.cache_entry_counts().0, 1, "rollback must delete ws_a pack_cache");
+        assert_eq!(state.cache_entry_counts().1, asts_before_rb - 1);
 
-        // Workspace-less rollback falls back to clearing all caches.
+        // 4. Broad directory invalidation (empty paths) clears the workspace's ast_cache entries while keeping ws_b.
+        let _ = state.pack_context(ws_a_str, &req_a).unwrap();
+        state.notify_write(ws_a_str);
+        assert_eq!(state.cache_entry_counts().1, 1);
+
+        // Workspace-less rollback clears all remaining entries.
         state.record_rollback(
             "tx_test_2",
             &RollbackResult {
@@ -2342,9 +2362,70 @@ mod tests {
                 skipped_or_conflicts: vec![],
             },
         );
-        assert_eq!(state.cache_entry_counts(), (0, 0));
+        assert_eq!(state.cache_entry_counts().1, 0);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn watch_workspace_rejects_temp_and_missing_dirs_prunes_and_evicts_true_lru() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "agy-hyper-watch-lru-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let mut state = DaemonState::new();
+
+        // 1. Rejects temp directories, non-existent directories, root `/`, and `$HOME`.
+        assert_eq!(state.watch_workspace(tmp_dir.to_str().unwrap()), 0);
+        assert_eq!(state.watch_workspace("/tmp"), 0);
+        assert_eq!(state.watch_workspace("/nonexistent-agy-hyper-dir-xyz"), 0);
+        assert_eq!(state.bump_workspace_rev(tmp_dir.to_str().unwrap()), 0);
+        assert_eq!(state.bump_workspace_rev("/nonexistent-agy-hyper-dir-xyz"), 0);
+        #[cfg(unix)]
+        assert_eq!(state.watch_workspace("/"), 0);
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(state.watch_workspace(&home.display().to_string()), 0);
+        }
+        assert!(state.watchers.is_empty());
+        assert!(state.workspace_revs.lock().unwrap().is_empty());
+
+        // 2. True LRU eviction at MAX_WATCHED_WORKSPACES = 8 (touching #0 before #8 keeps #0 and evicts #1).
+        let mut dirs_vec = Vec::new();
+        for i in 0..9 {
+            let d = tmp_dir.join(format!("ws_{}", i));
+            fs::create_dir_all(&d).unwrap();
+            dirs_vec.push(d);
+        }
+        for d in &dirs_vec[..8] {
+            let rev = state.watch_workspace_with_temp_policy(d.to_str().unwrap(), true);
+            assert_eq!(rev, 1);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(state.watchers.len(), MAX_WATCHED_WORKSPACES);
+        // Touch ws_0 so ws_1 becomes least-recently-used.
+        std::thread::sleep(Duration::from_millis(2));
+        let _ = state.watch_workspace_with_temp_policy(dirs_vec[0].to_str().unwrap(), true);
+        std::thread::sleep(Duration::from_millis(2));
+        // Insert ws_8 -> must evict ws_1, keeping ws_0.
+        let _ = state.watch_workspace_with_temp_policy(dirs_vec[8].to_str().unwrap(), true);
+        assert_eq!(state.watchers.len(), MAX_WATCHED_WORKSPACES);
+
+        let canon_0 = canonical_or_raw(&dirs_vec[0]).display().to_string();
+        let canon_1 = canonical_or_raw(&dirs_vec[1]).display().to_string();
+        let canon_8 = canonical_or_raw(&dirs_vec[8]).display().to_string();
+        assert!(state.watchers.contains_key(&canon_0), "recently accessed ws_0 must stay");
+        assert!(!state.watchers.contains_key(&canon_1), "LRU ws_1 must be evicted");
+        assert!(state.watchers.contains_key(&canon_8), "new ws_8 must be present");
+
+        // 3. Deleting a directory prunes it from workspace_revs and watchers cleanly.
+        fs::remove_dir_all(&dirs_vec[0]).unwrap();
+        state.prune_and_cap_workspace_revs_with_temp_policy(true);
+        assert!(!state.watchers.contains_key(&canon_0));
+        assert!(!state.workspace_revs.lock().unwrap().contains_key(&canon_0));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -2384,6 +2465,7 @@ mod tests {
             ..Default::default()
         };
 
+        // Fallback to transcript quota_remaining_pct when no fresh live CLI reading exists.
         let (alerts, orch_active) = evaluate_live_quota_alerts(Some(&pulse), Some(&bench), None, None);
         assert!(!orch_active);
         let codes: Vec<&str> = alerts.iter().map(|a| a.code.as_str()).collect();
@@ -2392,6 +2474,56 @@ mod tests {
         assert!(codes.contains(&"split_cache_drop"));
         assert!(codes.contains(&"banked_reset_ready"));
         assert_eq!(alerts[0].severity, "critical");
+
+        // Exhausted Claude/GPT bucket (0%) + stale transcript 6% MUST NOT trigger Low quota on active Gemini (95%) session!
+        let mut stale_pulse = pulse.clone();
+        stale_pulse.quota_remaining_pct = Some(6.0);
+        let live_quota = LiveQuotaSnapshot {
+            remaining_pct: Some(0.0),
+            family_remaining_pct: HashMap::from([
+                ("gemini".to_string(), 95.0),
+                ("claude-gpt".to_string(), 0.0),
+            ]),
+        };
+        let (gem_alerts, _) =
+            evaluate_live_quota_alerts(Some(&stale_pulse), Some(&bench), None, Some(&live_quota));
+        assert!(
+            !gem_alerts.iter().any(|a| a.code == "banked_reset_ready"),
+            "active Gemini 95% must override stale 6% and exhausted Claude/GPT 0%"
+        );
+
+        // Active Claude session with 0% claude-gpt bucket DOES trigger Low quota.
+        let mut claude_pulse = stale_pulse.clone();
+        claude_pulse.model = Some("claude-sonnet-4".into());
+        let (claude_alerts, _) =
+            evaluate_live_quota_alerts(Some(&claude_pulse), None, None, Some(&live_quota));
+        let low_q = claude_alerts
+            .iter()
+            .find(|a| a.code == "banked_reset_ready")
+            .expect("active Claude 0% must trigger banked_reset_ready");
+        assert_eq!(low_q.metric_value, Some(0.0));
+
+        // Freshly reset overall live quota (95%) clears stale transcript 6% alert.
+        let reset_quota = LiveQuotaSnapshot {
+            remaining_pct: Some(95.0),
+            family_remaining_pct: HashMap::new(),
+        };
+        let (reset_alerts, _) =
+            evaluate_live_quota_alerts(Some(&stale_pulse), None, None, Some(&reset_quota));
+        assert!(!reset_alerts.iter().any(|a| a.code == "banked_reset_ready"));
+
+        // DaemonState live quota storage preserves family map across StatuslinePulse updates.
+        let ds = DaemonState::new();
+        ds.record_live_quota(
+            Some(0.0),
+            HashMap::from([
+                ("gemini".to_string(), 95.0),
+                ("claude-gpt".to_string(), 0.0),
+            ]),
+        );
+        ds.record_reported_quota(0.0);
+        let stored = ds.recent_live_quota().unwrap();
+        assert_eq!(stored.family_remaining_pct.get("gemini"), Some(&95.0));
 
         // Orchestrator session emits info `orchestrator_active` and no false-positive `split_cache_drop`.
         let orch_pulse = TranscriptPulse {
@@ -2424,8 +2556,12 @@ mod tests {
             },
             ..Default::default()
         };
+        let orch_live = LiveQuotaSnapshot {
+            remaining_pct: Some(18.0),
+            family_remaining_pct: HashMap::new(),
+        };
         let (orch_alerts, is_orch) =
-            evaluate_live_quota_alerts(Some(&orch_pulse), Some(&orch_bench), None, Some(18.0));
+            evaluate_live_quota_alerts(Some(&orch_pulse), Some(&orch_bench), None, Some(&orch_live));
         assert!(is_orch);
         assert!(orch_alerts.iter().any(|a| a.code == "orchestrator_active" && a.severity == "info"));
         assert!(orch_alerts.iter().any(|a| a.code == "banked_reset_ready" && a.severity == "info"));

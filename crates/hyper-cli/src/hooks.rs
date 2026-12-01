@@ -2,7 +2,9 @@ use anyhow::Result;
 use hyper_core::config::HyperConfig;
 use hyper_core::git::quick_head;
 use hyper_core::runner::discover_presets;
-use hyper_core::sessions::{discover_active_child_sessions, lookup_session_role};
+use hyper_core::sessions::{
+    discover_active_child_sessions, is_subagent_cleanly_parked, lookup_session_role,
+};
 use hyper_core::transcript::{
     detect_four_x_agent_risk_in_value, inspect_transcript_tail, resolve_transcript_path,
     HealthLevel, TranscriptPulse, FOUR_X_AGENT_REMEDIATION_HINT,
@@ -13,6 +15,7 @@ use hyper_core::update::{
 };
 use hyper_daemon::client::ensure_and_send;
 use hyper_daemon::protocol::DaemonRequest;
+use hyper_daemon::state::is_temp_workspace_dir;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -107,7 +110,7 @@ fn build_session_start_payload_with_context(
         if ws.is_dir() {
             is_broad_ws = is_home_or_root_workspace(ws, home_dir);
             if !is_broad_ws {
-                if attach_watcher {
+                if attach_watcher && !is_temp_workspace_dir(ws) {
                     let _ = ensure_and_send(&DaemonRequest::WatchWorkspace {
                         workspace: ws_str.to_string(),
                     });
@@ -291,7 +294,9 @@ fn collect_active_child_alerts(parent_conv_id: &str, cfg: &HyperConfig) -> Vec<C
             .unwrap_or(0);
         let last_err = pulse.and_then(|p| p.repeat_error_signature);
         let is_loop = streak >= CHILD_ERROR_LOOP_ALERT_STREAK;
-        let is_stalled = !is_loop && idle_secs >= CHILD_STALLED_IDLE_SECS;
+        let is_stalled = !is_loop
+            && idle_secs >= CHILD_STALLED_IDLE_SECS
+            && !is_subagent_cleanly_parked(&child.transcript_path);
         if is_loop || is_stalled {
             alerts.push(ChildSubagentAlert {
                 conversation_id: child.conversation_id,
@@ -844,6 +849,7 @@ pub fn run_post_tool_use() -> Result<()> {
 
     // Auto-record verified native `edit_file` / `write_file` snapshots into WAL on success.
     let mut notify_ws: Option<String> = None;
+    let mut changed_paths: Vec<String> = Vec::new();
     if let Some(args) = tool_args {
         let cfg = HyperConfig::load();
         let t0 = std::time::Instant::now();
@@ -858,6 +864,16 @@ pub fn run_post_tool_use() -> Result<()> {
             writer_conv,
         ) {
             notify_ws = Some(manifest.workspace_root.clone());
+            changed_paths = manifest
+                .files
+                .iter()
+                .map(|f| {
+                    Path::new(&manifest.workspace_root)
+                        .join(&f.rel_path)
+                        .display()
+                        .to_string()
+                })
+                .collect();
             let rel = manifest
                 .files
                 .first()
@@ -870,19 +886,33 @@ pub fn run_post_tool_use() -> Result<()> {
                     .and_then(Value::as_str)
                     .map(String::from),
                 workspace: Some(manifest.workspace_root),
+                paths: changed_paths.clone(),
                 duration_ms: t0.elapsed().as_millis() as u64,
                 saved_ms: 0,
                 turns_saved: 0,
                 detail: format!("{} ({})", rel, tool_name),
                 blocked: false,
             });
+        } else if let Some(p) = args
+            .get("Path")
+            .or_else(|| args.get("TargetFile"))
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            changed_paths.push(p.to_string());
         }
     }
 
     if let Some(ws_str) = notify_ws.or_else(|| workspace_roots.first().map(|w| w.display().to_string())) {
-        let _ = hyper_daemon::client::send_request(&DaemonRequest::NotifyChange {
-            workspace: ws_str,
-        });
+        if !is_temp_workspace_dir(Path::new(&ws_str)) {
+            let _ = hyper_daemon::client::send_request(&DaemonRequest::NotifyChange {
+                workspace: ws_str,
+                paths: changed_paths,
+            });
+        }
     }
     println!("{{}}");
     Ok(())

@@ -15,6 +15,111 @@ pub enum BoundedExecError {
     NonZeroExit,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundedOutputError {
+    NotFound,
+    SpawnFailed,
+    TimedOut,
+    NonZeroExit {
+        code: Option<i32>,
+        output_snippet: String,
+    },
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    pipe_opt: Option<R>,
+    cap: usize,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe_opt {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if buf.len() < cap {
+                            let take = (cap - buf.len()).min(n);
+                            buf.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        buf
+    })
+}
+
+fn summarize_pipe_snippet(stderr: &[u8], stdout: &[u8]) -> String {
+    let raw = if !stderr.is_empty() {
+        String::from_utf8_lossy(stderr)
+    } else {
+        String::from_utf8_lossy(stdout)
+    };
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    clean.chars().take(200).collect()
+}
+
+/// Spawn `cmd` with a hard wall-clock deadline and bounded stdout + stderr capture,
+/// surfacing a concise stdout/stderr snippet in `NonZeroExit`.
+pub fn run_command_bounded_with_output(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>, BoundedOutputError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(BoundedOutputError::NotFound);
+        }
+        Err(_) => return Err(BoundedOutputError::SpawnFailed),
+    };
+
+    let cap = max_output_bytes.max(1024);
+    let stdout_handle = spawn_pipe_reader(child.stdout.take(), cap);
+    let stderr_handle = spawn_pipe_reader(child.stderr.take(), 64 * 1024);
+
+    let deadline = Instant::now() + timeout.max(Duration::from_millis(50));
+    let mut poll_ms = 1u64;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                let rem = deadline.saturating_duration_since(now);
+                std::thread::sleep(rem.min(Duration::from_millis(poll_ms)));
+                poll_ms = (poll_ms * 2).min(15);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    match status {
+        None => Err(BoundedOutputError::TimedOut),
+        Some(st) if st.success() => Ok(stdout_bytes),
+        Some(st) => Err(BoundedOutputError::NonZeroExit {
+            code: st.code(),
+            output_snippet: summarize_pipe_snippet(&stderr_bytes, &stdout_bytes),
+        }),
+    }
+}
+
 /// Fast `<0.05ms` pre-flight check verifying `path` is a non-empty regular file carrying the
 /// canonical 16-byte SQLite3 file header. Prevents spawning subprocesses against missing,
 /// empty, truncated, or corrupted database files.

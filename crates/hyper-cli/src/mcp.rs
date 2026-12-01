@@ -19,17 +19,16 @@ use hyper_core::wal::{
 use hyper_daemon::client::{ensure_and_send, send_request, send_request_with_timeout};
 use hyper_daemon::protocol::{
     CockpitSnapshot, DaemonRequest, DaemonResponse, DrillOutput, EngineStatus, HandleStored,
-    PrewarmedCheck, SubagentSnapshot,
+    SubagentSnapshot,
 };
-use hyper_daemon::server::socket_path;
 use hyper_daemon::state::build_cockpit_snapshot;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
@@ -937,21 +936,34 @@ fn handle_edit(workspace: &str, args: Value, cfg: &HyperConfig, started: Instant
         }
     };
 
+    let changed_paths: Vec<String> = tx
+        .files
+        .iter()
+        .map(|f| jail.root().join(&f.path).display().to_string())
+        .collect();
     let _ = ensure_and_send(&DaemonRequest::NotifyChange {
         workspace: jail.root().display().to_string(),
+        paths: changed_paths.clone(),
     });
 
     let elapsed = started.elapsed().as_millis() as u64;
     let turns_saved = tx.files.len().saturating_sub(1) as u32;
-    record_telemetry(
-        "hyper_edit",
-        Some(jail.root().display().to_string()),
-        elapsed,
-        0,
+    let _ = ensure_and_send(&DaemonRequest::TelemetryEvent {
+        kind: "hyper_edit".into(),
+        conversation_id: None,
+        workspace: Some(jail.root().display().to_string()),
+        paths: changed_paths,
+        duration_ms: elapsed,
+        saved_ms: 0,
         turns_saved,
-        format!("{} ({} files, {} syntax err)", tx.tx_id, tx.files.len(), tx.total_syntax_errors),
-        false,
-    );
+        detail: format!(
+            "{} ({} files, {} syntax err)",
+            tx.tx_id,
+            tx.files.len(),
+            tx.total_syntax_errors
+        ),
+        blocked: false,
+    });
 
     let mut out = format!(
         "# committed {} ({} file(s), {} syntax error(s), {}ms)\n",
@@ -998,57 +1010,6 @@ fn handle_check(
     }
 
     let req: CheckRequest = serde_json::from_value(args)?;
-    if let Some(preset_id) = &req.preset {
-        let _ = ensure_and_send(&DaemonRequest::RecordCheckTarget {
-            workspace: jail.root().display().to_string(),
-            preset: preset_id.clone(),
-        });
-    }
-    if cfg.prewarm_tier2 {
-        if let Some(preset_id) = &req.preset {
-            let wait_t0 = Instant::now();
-            if let Some(hit) =
-                lookup_prewarm_singleflight(&jail.root().display().to_string(), preset_id)
-            {
-                let waited_ms = wait_t0.elapsed().as_millis() as u64;
-                let saved_ms = hit.duration_ms.saturating_sub(waited_ms);
-                record_telemetry(
-                    "hyper_check_prewarm_hit",
-                    Some(jail.root().display().to_string()),
-                    started.elapsed().as_millis() as u64,
-                    saved_ms,
-                    0,
-                    format!(
-                        "prewarmed `{}` rev#{} exit={} ({}ms wait)",
-                        hit.command_display, hit.workspace_rev, hit.exit_code, waited_ms
-                    ),
-                    false,
-                );
-                let mut out = format!(
-                    "# check `{}` · exit={} · {}ms [prewarmed · rev #{}] · {}B\n",
-                    hit.command_display,
-                    hit.exit_code,
-                    hit.duration_ms,
-                    hit.workspace_rev,
-                    hit.total_output_bytes
-                );
-                if let Some(hint) = &hit.toc_hint {
-                    out.push_str(&format!("digest: {}\n", hint));
-                }
-                if let Some(h) = &hit.spill_handle {
-                    out.push_str(&format!(
-                        "handle: {} (call hyper_tx action=\"drill\" handle_id=\"{}\")\n",
-                        h, h
-                    ));
-                }
-                for l in &hit.summary_lines {
-                    out.push_str(l);
-                    out.push('\n');
-                }
-                return Ok(out);
-            }
-        }
-    }
 
     let mut res = match run_check(&jail, cfg, &req, Some(cancel_flag)) {
         Ok(r) => r,
@@ -1414,20 +1375,25 @@ fn handle_tx_in(
                 .then(|| rb.workspace_root.clone())
                 .or_else(|| workspace.map(String::from));
             if emit_telemetry {
+                let mut changed_paths = rb.restored_files.clone();
+                changed_paths.extend(rb.removed_created_files.iter().cloned());
                 if let Some(ws) = notify_ws.as_ref() {
                     let _ = ensure_and_send(&DaemonRequest::NotifyChange {
                         workspace: ws.clone(),
+                        paths: changed_paths.clone(),
                     });
                 }
-                record_telemetry(
-                    "rollback",
-                    notify_ws,
-                    started.elapsed().as_millis() as u64,
-                    0,
-                    0,
-                    format!("rollback {} ({} restored)", tx_id, rb.restored_files.len()),
-                    false,
-                );
+                let _ = ensure_and_send(&DaemonRequest::TelemetryEvent {
+                    kind: "rollback".into(),
+                    conversation_id: None,
+                    workspace: notify_ws,
+                    paths: changed_paths,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    saved_ms: 0,
+                    turns_saved: 0,
+                    detail: format!("rollback {} ({} restored)", tx_id, rb.restored_files.len()),
+                    blocked: false,
+                });
             }
             let txs = list_transactions(wal_dir, 15);
             let ws_str = infer_tx_workspace(workspace, &txs);
@@ -1566,20 +1532,25 @@ fn handle_app_tx_rollback_in(
         .then(|| rb.workspace_root.clone())
         .or_else(|| workspace.map(String::from));
     if emit_telemetry {
+        let mut changed_paths = rb.restored_files.clone();
+        changed_paths.extend(rb.removed_created_files.iter().cloned());
         if let Some(ws) = notify_ws.as_ref() {
             let _ = ensure_and_send(&DaemonRequest::NotifyChange {
                 workspace: ws.clone(),
+                paths: changed_paths.clone(),
             });
         }
-        record_telemetry(
-            "rollback",
-            notify_ws,
-            started.elapsed().as_millis() as u64,
-            0,
-            0,
-            format!("rollback {} ({} restored)", tx_id, rb.restored_files.len()),
-            false,
-        );
+        let _ = ensure_and_send(&DaemonRequest::TelemetryEvent {
+            kind: "rollback".into(),
+            conversation_id: None,
+            workspace: notify_ws,
+            paths: changed_paths,
+            duration_ms: started.elapsed().as_millis() as u64,
+            saved_ms: 0,
+            turns_saved: 0,
+            detail: format!("rollback {} ({} restored)", tx_id, rb.restored_files.len()),
+            blocked: false,
+        });
     }
     let structured = build_rollback_json(&rb);
     let msg = structured
@@ -1626,7 +1597,7 @@ fn handle_app_set_profile(
     ))
 }
 
-fn fallback_engine_status() -> EngineStatus {
+pub(crate) fn fallback_engine_status() -> EngineStatus {
     EngineStatus {
         pid: std::process::id(),
         version: hyper_core::version().into(),
@@ -2097,57 +2068,6 @@ fn handle_app_cockpit_data(args: Value, cfg: &HyperConfig) -> Result<ToolCallOut
     Ok(ToolCallOutput::with_structured(summary, payload))
 }
 
-fn lookup_prewarm_singleflight(workspace: &str, preset: &str) -> Option<PrewarmedCheck> {
-    let req = DaemonRequest::LookupPrewarm {
-        workspace: workspace.to_string(),
-        preset: preset.to_string(),
-    };
-    let timeout = Duration::from_secs(26);
-
-    #[cfg(unix)]
-    let resp: DaemonResponse = {
-        use std::os::unix::net::UnixStream;
-        let sock = socket_path();
-        let mut stream = UnixStream::connect(sock).ok()?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let mut payload = serde_json::to_string(&req).ok()?;
-        payload.push('\n');
-        stream.write_all(payload.as_bytes()).ok()?;
-        stream.flush().ok()?;
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
-        serde_json::from_str(line.trim()).ok()?
-    };
-
-    #[cfg(not(unix))]
-    let resp: DaemonResponse = {
-        use std::net::TcpStream;
-        let _ = socket_path();
-        let run_dir = HyperConfig::run_dir();
-        let addr = std::fs::read_to_string(run_dir.join("agy-hyper-v1.addr")).ok()?;
-        let token = std::fs::read_to_string(run_dir.join("agy-hyper-v1.token")).ok()?;
-        let mut stream = TcpStream::connect(addr.trim()).ok()?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let payload = format!(
-            "{}\n{}\n",
-            token.trim(),
-            serde_json::to_string(&req).ok()?
-        );
-        stream.write_all(payload.as_bytes()).ok()?;
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
-        serde_json::from_str(line.trim()).ok()?
-    };
-
-    match resp {
-        DaemonResponse::Ok { data } if !data.is_null() => serde_json::from_value(data).ok(),
-        _ => None,
-    }
-}
-
 fn record_telemetry(
     kind: &str,
     workspace: Option<String>,
@@ -2161,6 +2081,7 @@ fn record_telemetry(
         kind: kind.into(),
         conversation_id: None,
         workspace,
+        paths: Vec::new(),
         duration_ms,
         saved_ms,
         turns_saved,

@@ -539,6 +539,18 @@ fn run_cli(cli: Cli) -> Result<()> {
     }
 }
 
+fn format_daemon_status_line(st: &EngineStatus, rtt_ms: f64) -> String {
+    format!(
+        "running · pid={} · v{} · rtt={:.2}ms · rss={:.1}MB · calls={} · saved={:.1}s",
+        st.pid,
+        st.version,
+        rtt_ms,
+        st.rss_mb,
+        st.total_calls,
+        st.total_saved_ms as f64 / 1000.0
+    )
+}
+
 fn handle_daemon(action: DaemonAction) -> Result<()> {
     match action {
         DaemonAction::Serve => {
@@ -583,16 +595,7 @@ fn handle_daemon(action: DaemonAction) -> Result<()> {
                 Ok(DaemonResponse::Ok { data }) => {
                     let rtt_ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let st: EngineStatus = serde_json::from_value(data)?;
-                    println!(
-                        "running · pid={} · v{} · rtt={:.2}ms · rss={:.1}MB · calls={} · saved={:.1}s · turns_saved={}",
-                        st.pid,
-                        st.version,
-                        rtt_ms,
-                        st.rss_mb,
-                        st.total_calls,
-                        st.total_saved_ms as f64 / 1000.0,
-                        st.total_turns_saved
-                    );
+                    println!("{}", format_daemon_status_line(&st, rtt_ms));
                     Ok(())
                 }
                 _ => {
@@ -1698,8 +1701,11 @@ fn handle_tx(action: TxAction) -> Result<()> {
             }
             let res = rollback_transaction(&HyperConfig::wal_dir(), &tx_id, force)?;
             if !res.workspace_root.trim().is_empty() {
+                let mut paths = res.restored_files.clone();
+                paths.extend(res.removed_created_files.iter().cloned());
                 let _ = send_request(&DaemonRequest::NotifyChange {
                     workspace: res.workspace_root.clone(),
+                    paths,
                 });
             }
             println!("{}", serde_json::to_string_pretty(&res)?);
@@ -2788,5 +2794,18 @@ mod tests {
         );
         assert_eq!(remote_cwd.status, "warn");
         assert!(remote_cwd.detail.contains("ssh-remote://"));
+
+        let mut st = crate::mcp::fallback_engine_status();
+        st.pid = 4242;
+        st.rss_mb = 18.5;
+        st.total_calls = 12;
+        st.total_saved_ms = 3_400;
+        st.total_turns_saved = 99;
+        let line = format_daemon_status_line(&st, 0.42);
+        assert!(line.contains("rtt=0.42ms"));
+        assert!(line.contains("rss=18.5MB"));
+        assert!(line.contains("calls=12"));
+        assert!(line.contains("saved=3.4s"));
+        assert!(!line.contains("turns_saved"));
     }
 }
