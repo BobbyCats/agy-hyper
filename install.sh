@@ -14,25 +14,31 @@ DATA_DIR="${AGY_HYPER_DATA_DIR:-${HOME}/.gemini/antigravity/agy-hyper}"
 ACTION="install"
 PURGE=0
 OBSERVE=0
+NO_MENUBAR=0
 for arg in "$@"; do
   case "$arg" in
-    --uninstall) ACTION="uninstall" ;;
-    --purge)     PURGE=1 ;;
-    --observe)   OBSERVE=1 ;;
+    --uninstall)  ACTION="uninstall" ;;
+    --purge)      PURGE=1 ;;
+    --observe)    OBSERVE=1 ;;
+    --no-menubar) NO_MENUBAR=1 ;;
     -h|--help)
       cat <<'EOF'
-Usage: install.sh [--observe] [--uninstall [--purge]]
+Usage: install.sh [--observe] [--no-menubar] [--uninstall [--purge]]
 
 Default:
-  Install or upgrade AGY Hyper (uses local Cargo checkout if run inside repo,
-  otherwise downloads a SHA-256 verified release bundle).
+  Install or upgrade AGY Hyper in the Safe profile (bundled AST/ripgrep reads
+  and passive WAL while preserving Antigravity native inline edit diffs). Uses
+  a local Cargo checkout if run inside the repo, otherwise downloads a SHA-256
+  verified release bundle.
 
 Options:
-  --observe     Start in zero-intrusion Observe mode (read-only Hyper Deck,
-                burn audit & passive WAL capture; native tools & diff untouched).
-  --uninstall   Stop daemon/sidecar and remove plugin files and CLI symlink.
-                Preserves ~/.gemini/antigravity/agy-hyper (config, ledger, WAL).
-  --purge       With --uninstall, also remove ~/.gemini/antigravity/agy-hyper.
+  --observe      Start in zero-intrusion Observe mode (read-only Hyper Deck,
+                 burn audit & passive WAL capture; native tools & diff untouched).
+  --no-menubar   Skip building/starting the macOS AGYHyperBar MenuBar companion
+                 and skip registering its LaunchAgent login item.
+  --uninstall    Stop daemon/sidecar and remove plugin files and CLI symlink.
+                 Preserves ~/.gemini/antigravity/agy-hyper (config, ledger, WAL).
+  --purge        With --uninstall, also remove ~/.gemini/antigravity/agy-hyper.
 EOF
       exit 0
       ;;
@@ -46,6 +52,10 @@ done
 setup_macos_menubar() {
   local swift_src="${1:-}"
   if [[ "$(uname -s | tr '[:upper:]' '[:lower:]')" != "darwin" ]]; then
+    return 0
+  fi
+  if [[ "$NO_MENUBAR" -eq 1 || "${AGY_HYPER_NO_MENUBAR:-0}" == "1" ]]; then
+    echo "ℹ Skipping macOS MenuBar companion & LaunchAgent (--no-menubar)."
     return 0
   fi
   if [[ -n "$swift_src" && -f "$swift_src" ]] && command -v swiftc >/dev/null 2>&1; then
@@ -65,6 +75,7 @@ setup_macos_menubar() {
     ln -sf "${PLUGIN_DIR}/bin/agy-hyper-bar" "${HOME}/.local/bin/agy-hyper-bar"
     local plist_dir="${HOME}/Library/LaunchAgents"
     local plist_file="${plist_dir}/com.agyhyper.menubar.plist"
+    echo "→ Registering macOS LaunchAgent login item: ${plist_file} (re-run with --no-menubar to opt out)"
     mkdir -p "$plist_dir"
     cat > "$plist_file" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -192,6 +203,8 @@ if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/Cargo.toml" && -d "${SCRIPT_DIR}/plu
   if [[ "$OBSERVE" -eq 1 ]]; then
     "${PLUGIN_DIR}/bin/agy-hyper" config profile observe >/dev/null 2>&1 || true
     echo "✓ Profile set to 'observe' (zero-intrusion cockpit only; switch anytime in Hyper Deck)."
+  else
+    echo "✓ Default profile: 'safe' (fast AST/ripgrep reads + passive WAL; native inline diffs preserved)."
   fi
   recycle_sidecar
   if command -v agy >/dev/null 2>&1; then
@@ -203,6 +216,7 @@ if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/Cargo.toml" && -d "${SCRIPT_DIR}/plu
     echo "ℹ Running MCP server detected; reload plugin in Antigravity if you updated MCP tool handlers."
   fi
   "${PLUGIN_DIR}/bin/agy-hyper" doctor
+  echo "⚡ Done! Open Antigravity and click AGY Hyper Deck in your side pane (or run: agy-hyper ui)."
   exit 0
 fi
 
@@ -273,6 +287,8 @@ fi
 if [[ "$OBSERVE" -eq 1 ]]; then
   "${PLUGIN_DIR}/bin/agy-hyper" config profile observe >/dev/null 2>&1 || true
   echo "✓ Profile set to 'observe' (zero-intrusion cockpit only; switch anytime in Hyper Deck)."
+else
+  echo "✓ Default profile: 'safe' (fast AST/ripgrep reads + passive WAL; native inline diffs preserved)."
 fi
 
 recycle_sidecar

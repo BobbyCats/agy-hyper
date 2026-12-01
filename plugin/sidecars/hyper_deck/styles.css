@@ -2752,6 +2752,7 @@ button:focus-visible, input:focus-visible {
 .burn-pet-group .win-btn[aria-pressed="true"] { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px var(--line-strong); }
 .pet-pack-options .win-btn[aria-pressed="true"] { border-color: var(--line-strong); }
 .pet-pack-path { overflow-wrap: anywhere; }
+.pet-companion-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 540px) {
   .pet-showcase-body { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
@@ -2760,7 +2761,7 @@ button:focus-visible, input:focus-visible {
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 12px;
 }
-.quota-bucket progress { grid-column: 1 / -1; }
+.quota-bucket progress, .quota-paused-note { grid-column: 1 / -1; }
 .quota-bucket .usage-footnote { margin: 0; }
 .quota-bucket > :nth-child(3) { grid-row: 1; grid-column: 2; }
 @media (max-width: 520px) {

@@ -130,6 +130,8 @@ try {
   if ($Observe -or $env:AGY_HYPER_OBSERVE -eq "1") {
     & (Join-Path $BinDir "agy-hyper.exe") config profile observe 2>$null | Out-Null
     Write-Host "✓ Profile set to 'observe' (zero-intrusion cockpit only; switch anytime in Hyper Deck)." -ForegroundColor Green
+  } else {
+    Write-Host "✓ Default profile: 'safe' (fast AST/ripgrep reads + passive WAL; native inline diffs preserved)." -ForegroundColor Green
   }
 
   if (Get-Command agy -ErrorAction SilentlyContinue) {
@@ -140,6 +142,7 @@ try {
 
   & (Join-Path $BinDir "agy-hyper.exe") doctor
   Write-Host "⚡ Installed to $PluginDir" -ForegroundColor Cyan
+  Write-Host "⚡ Done! Open Antigravity and click AGY Hyper Deck in your side pane (or run: agy-hyper ui)." -ForegroundColor Cyan
 } finally {
   Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 }

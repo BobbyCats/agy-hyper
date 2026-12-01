@@ -851,30 +851,91 @@ function petAtlasResponse(id) {
   return { status: 404, body: 'Pet atlas unavailable', contentType: 'text/plain; charset=utf-8' };
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function getCompanionStatus() {
+  const supported = process.platform === 'darwin';
+  if (!supported) return { supported: false, running: false };
+  try {
+    const pidPath = join(resolveRunDir(), 'menubar.pid');
+    if (existsSync(pidPath)) {
+      const pid = Number.parseInt(readFileSync(pidPath, 'utf8').trim(), 10);
+      if (isPidAlive(pid)) return { supported: true, running: true };
+    }
+  } catch {
+    // fall through to pgrep
+  }
+  try {
+    const res = spawnSync('pgrep', ['-x', 'agy-hyper-bar'], { encoding: 'utf8', timeout: 800 });
+    if (res.status === 0 && String(res.stdout || '').trim()) {
+      return { supported: true, running: true };
+    }
+  } catch {
+    // ignore
+  }
+  return { supported: true, running: false };
+}
+
+function startMacosCompanion() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'darwin') return resolve(false);
+    execFile(resolveHyperBin(), ['menubar', 'start'], { timeout: 3000 }, (err) => {
+      resolve(!err);
+    });
+  });
+}
+
 function getPets() {
   let config = {};
   try {
     config = JSON.parse(readFileSync(join(resolveDataDir(), 'config.json'), 'utf8')) ?? {};
   } catch (error) {
     if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
-      return { ok: false, error: 'Pet preferences unavailable' };
+      return { ok: false, error: 'Pet preferences unavailable', companion: getCompanionStatus() };
     }
   }
-  return petPreferences(config, scanPetPacks());
+  return { ...petPreferences(config, scanPetPacks()), companion: getCompanionStatus() };
 }
 
 async function setBurnPet(body) {
   try {
-    const requests = burnPetRequests(body);
+    const startCompanion = Boolean(body?.start_companion);
+    if (body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 1 && startCompanion) {
+      if (process.platform !== 'darwin') {
+        return { ok: false, error: 'Burn Pet floating overlay is macOS only', companion: getCompanionStatus() };
+      }
+      await startMacosCompanion();
+      return getPets();
+    }
+    const sanitized = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : body;
+    if (sanitized && typeof sanitized === 'object') delete sanitized.start_companion;
+    if (process.platform !== 'darwin' && sanitized?.enabled === true) {
+      return { ok: false, error: 'Burn Pet floating overlay is macOS only', companion: getCompanionStatus() };
+    }
+    const requests = burnPetRequests(sanitized);
     let config;
     for (const request of requests) {
       const response = await callDaemon(request);
-      if (response?.status !== 'ok') return { ok: false, error: response?.message || 'Pet preferences unavailable' };
+      if (response?.status !== 'ok') {
+        return { ok: false, error: response?.message || 'Pet preferences unavailable', companion: getCompanionStatus() };
+      }
       config = response.data;
     }
-    return config ? petPreferences(config, scanPetPacks()) : getPets();
+    if ((sanitized?.enabled === true || startCompanion) && process.platform === 'darwin' && !getCompanionStatus().running) {
+      await startMacosCompanion();
+    }
+    const base = config ? petPreferences(config, scanPetPacks()) : getPets();
+    return { ...base, companion: getCompanionStatus() };
   } catch (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: error.message, companion: getCompanionStatus() };
   }
 }
 
@@ -1252,6 +1313,7 @@ async function startSidecarNative() {
   }, 'GET');
 
   app.api('/api/pets', getPets, 'GET');
+  app.api('/api/burn-pet', getPets, 'GET');
   app.api('/api/pet-atlas', (data) => {
     const { body, status, contentType } = petAtlasResponse(data?.id);
     return new Response(body, { status, contentType, headers: NO_CACHE_HEADERS });
@@ -1337,7 +1399,43 @@ async function startSidecarNative() {
   app.run();
 }
 
-const getLiveQuota = createLiveQuota(getUsageSummary, getAuditReport);
+const fetchLiveQuota = createLiveQuota(getUsageSummary, getAuditReport);
+
+function detectQuotaFamily(bucket) {
+  const hay = `${bucket?.familyLabel || ''} ${bucket?.label || ''} ${bucket?.id || ''}`;
+  if (/gemini/i.test(hay)) return 'gemini';
+  if (/claude|gpt|opus|sonnet/i.test(hay)) return 'claude-gpt';
+  return null;
+}
+
+function syncLiveQuotaToDaemon(result) {
+  if (!result?.available || !Array.isArray(result.buckets) || result.buckets.length === 0) return;
+  const family_remaining_pct = {};
+  for (const bucket of result.buckets) {
+    if (bucket?.disabled) continue;
+    const pct = bucket?.remainingPct;
+    if (typeof pct !== 'number' || !Number.isFinite(pct)) continue;
+    const fam = detectQuotaFamily(bucket);
+    if (!fam) continue;
+    if (family_remaining_pct[fam] === undefined || pct < family_remaining_pct[fam]) {
+      family_remaining_pct[fam] = pct;
+    }
+  }
+  const familyValues = Object.values(family_remaining_pct);
+  const remaining_pct = familyValues.length > 0
+    ? Math.min(...familyValues)
+    : Math.min(...result.buckets
+        .filter((b) => !b?.disabled && typeof b?.remainingPct === 'number' && Number.isFinite(b.remainingPct))
+        .map((b) => b.remainingPct));
+  if (!Number.isFinite(remaining_pct)) return;
+  callDaemon({ op: 'report_live_quota', remaining_pct, family_remaining_pct }, 1200).catch(() => {});
+}
+
+async function getLiveQuota(force = false) {
+  const result = await fetchLiveQuota(force);
+  syncLiveQuotaToDaemon(result);
+  return result;
+}
 
 const shareFileRoutes = Object.assign(Object.create(null), {
   '/api/audit/share-card/save': (body) => saveShareFile(body, getAuditShareCard),
@@ -1422,7 +1520,7 @@ function startStandaloneHttp() {
       }
       if (pathname === '/api/profile' && req.method === 'POST') {
         const body = await readBody(req);
-        return sendJson(200, await setProfile(body.profile || 'balanced'));
+        return sendJson(200, await setProfile(body.profile || 'safe'));
       }
       if (pathname === '/api/toggle' && req.method === 'POST') {
         const body = await readBody(req);
@@ -1497,7 +1595,7 @@ function startStandaloneHttp() {
         });
         return sendJson(200, rep);
       }
-      if (pathname === '/api/pets' && req.method === 'GET') {
+      if ((pathname === '/api/pets' || pathname === '/api/burn-pet') && req.method === 'GET') {
         return sendJson(200, getPets());
       }
       if (pathname === '/api/pet-atlas' && req.method === 'GET') {

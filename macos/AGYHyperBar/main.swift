@@ -316,6 +316,7 @@ final class RadarStore: ObservableObject {
     @Published var lang: String
     @Published var glyphStyle: String = "waveform"
     @Published var isSyncingTitles: Bool = false
+    @Published var isPopoverShown: Bool = false
     let i18n = SharedLocalizer()
     private var lastAlertFetchAt: Date = .distantPast
     private var refreshGeneration = 0
@@ -527,13 +528,14 @@ struct LiveWaveformGlyph: View {
     let state: String
     let style: String
     let size: CGFloat
+    var paused: Bool = false
 
     var body: some View {
         let tint = RadarPalette.color(for: state)
         Group {
             switch state {
             case "running":
-                TimelineView(.animation) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 8.0, paused: paused)) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
                     Canvas { ctx, sz in
                         if style == "pulse_rings" {
@@ -593,7 +595,7 @@ struct LiveWaveformGlyph: View {
                 }
             case "waiting":
                 // uiball/ldrs `l-dot-wave`: 3 traveling prompt beads
-                TimelineView(.animation) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 8.0, paused: paused)) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
                     Canvas { ctx, sz in
                         let r = sz.width * 0.115
@@ -658,12 +660,10 @@ struct MenuBarStatusCapsule: View {
                 Image(systemName: "waveform")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(RadarPalette.color(for: "running"))
-                    .symbolEffect(.variableColor.iterative.reversing, options: .repeating, isActive: true)
             } else if lead == "waiting" {
                 Image(systemName: "waveform.badge.exclamationmark")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(RadarPalette.color(for: "waiting"))
-                    .symbolEffect(.pulse, options: .repeating, isActive: true)
             } else if lead == "stalled" {
                 Image(systemName: "waveform.slash")
                     .font(.system(size: 12.5, weight: .semibold))
@@ -748,7 +748,12 @@ struct RadarSessionRowView: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(stateColor.opacity(item.live_state == "idle" ? 0.08 : 0.14))
-                    LiveWaveformGlyph(state: item.live_state, style: store.glyphStyle, size: 15)
+                    LiveWaveformGlyph(
+                        state: item.live_state,
+                        style: store.glyphStyle,
+                        size: 15,
+                        paused: !store.isPopoverShown
+                    )
                 }
                 .frame(width: 26, height: 26)
 
@@ -1247,14 +1252,21 @@ enum BurnPetState: Int, CaseIterable {
     }
 
     func frame(at elapsed: Double) -> Int {
+        frameAndDelay(at: elapsed).index
+    }
+
+    func frameAndDelay(at elapsed: Double) -> (index: Int, delay: Double) {
         let durations = beats
         let period = Double(durations.reduce(0, +))
         var phase = max(0, elapsed * 1000).truncatingRemainder(dividingBy: period)
         for (index, duration) in durations.enumerated() {
-            if phase < Double(duration) { return index }
-            phase -= Double(duration)
+            let d = Double(duration)
+            if phase < d {
+                return (index, max(0.05, (d - phase) / 1000.0))
+            }
+            phase -= d
         }
-        return 0
+        return (0, max(0.05, Double(durations.first ?? 150) / 1000.0))
     }
 }
 
@@ -1280,7 +1292,6 @@ struct BurnPetPack: Sendable {
 
 enum BurnPetPackLoader {
     static let builtinID = "builtin:ember"
-    static let preferredID = "bobbycat-burn"
 
     static var roots: [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -1520,10 +1531,12 @@ struct BurnPetPicture: View, Equatable {
     var body: some View {
         let stretch = grabbed ? -0.065 : 0.13 * exp(-8 * motionTime) * cos(18 * motionTime)
         ZStack {
-            Canvas { c, size in
-                var drawing = c
-                drawing.scaleBy(x: size.width / 112, y: size.height / 112)
-                EmberArt.particles(drawing, state: state, sfw: sfw, time: time)
+            if pack == nil {
+                Canvas { c, size in
+                    var drawing = c
+                    drawing.scaleBy(x: size.width / 112, y: size.height / 112)
+                    EmberArt.particles(drawing, state: state, sfw: sfw, time: time)
+                }
             }
             Group {
                 if let pack {
@@ -1581,18 +1594,20 @@ final class BurnPetMotion: ObservableObject {
 
 }
 
-// 静息图集只在帧索引变化时更新图层，避免按节拍重建 SwiftUI 图像树。
-struct BurnPetIdleSprite: NSViewRepresentable {
+// Only update CALayer.contents when (state, frameIndex) changes (~6-8Hz), avoiding SwiftUI tree rebuilds.
+struct BurnPetSpriteView: NSViewRepresentable {
     let pack: BurnPetPack?
+    let state: BurnPetState
     let sfw: Bool
     let start: Date
+    let paused: Bool
 
     func makeNSView(context: Context) -> SpriteView {
         SpriteView()
     }
 
     func updateNSView(_ view: SpriteView, context: Context) {
-        view.configure(pack: pack, sfw: sfw, start: start)
+        view.configure(pack: pack, state: state, sfw: sfw, start: start, paused: paused)
     }
 
     static func dismantleNSView(_ view: SpriteView, coordinator: ()) {
@@ -1600,40 +1615,54 @@ struct BurnPetIdleSprite: NSViewRepresentable {
     }
 
     final class SpriteView: NSView {
-        private static var emberFrames: [Bool: [CGImage]] = [:]
+        private struct EmberKey: Hashable {
+            let state: BurnPetState
+            let sfw: Bool
+        }
+
+        private static var emberFrames: [EmberKey: [CGImage]] = [:]
         private let spriteLayer = CALayer()
         private var timer: Timer?
         private var frames: [CGImage] = []
         private var stamp: BurnPetPack.AtlasStamp?
+        private var manifest: BurnPetPack.Manifest?
+        private var currentState: BurnPetState = .idle
         private var sfw = false
         private var start = Date()
-        private var frameIndex: Int?
+        private var paused = false
+        private var shownState: BurnPetState?
+        private var shownIndex: Int?
 
-        func configure(pack: BurnPetPack?, sfw: Bool, start: Date) {
+        func configure(pack: BurnPetPack?, state: BurnPetState, sfw: Bool, start: Date, paused: Bool) {
+            self.paused = paused
+            if paused {
+                stop()
+                return
+            }
+            let packChanged = stamp != pack?.stamp || manifest != pack?.manifest
+            let stateChanged = currentState != state
+            let flavorChanged = pack == nil && self.sfw != sfw
+            let startChanged = self.start != start
             self.start = start
-            if frames.isEmpty || stamp != pack?.stamp || (pack == nil && self.sfw != sfw) {
+
+            if frames.isEmpty || packChanged || stateChanged || flavorChanged {
                 stamp = pack?.stamp
+                manifest = pack?.manifest
+                currentState = state
                 self.sfw = sfw
-                frames = pack?.rows[BurnPetState.idle.rawValue] ?? Self.makeEmberFrames(sfw: sfw)
-                frameIndex = nil
+                frames = pack?.rows[state.rawValue] ?? Self.makeEmberFrames(state: state, sfw: sfw)
+                shownState = nil
+                shownIndex = nil
                 if spriteLayer.superlayer == nil {
                     wantsLayer = true
                     spriteLayer.contentsGravity = .resizeAspect
                     layer?.addSublayer(spriteLayer)
                 }
                 spriteLayer.frame = bounds
-                showFrame()
+                showFrameAndScheduleNext()
+            } else if startChanged || timer == nil {
+                showFrameAndScheduleNext()
             }
-            guard timer == nil else { return }
-            let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] timer in
-                MainActor.assumeIsolated {
-                    guard let self else { timer.invalidate(); return }
-                    self.showFrame()
-                }
-            }
-            timer.tolerance = 0.005
-            self.timer = timer
-            RunLoop.main.add(timer, forMode: .common)
         }
 
         override func layout() {
@@ -1644,28 +1673,49 @@ struct BurnPetIdleSprite: NSViewRepresentable {
             CATransaction.commit()
         }
 
-        private static func makeEmberFrames(sfw: Bool) -> [CGImage] {
-            if let frames = emberFrames[sfw] { return frames }
+        private static func makeEmberFrames(state: BurnPetState, sfw: Bool) -> [CGImage] {
+            let key = EmberKey(state: state, sfw: sfw)
+            if let frames = emberFrames[key] { return frames }
             var time = 0.0
-            let frames = BurnPetState.idle.beats.compactMap { beat in
-                let renderer = ImageRenderer(content: BurnPetPicture(pack: nil, state: .idle, sfw: sfw,
+            let frames = state.beats.compactMap { beat in
+                let renderer = ImageRenderer(content: BurnPetPicture(pack: nil, state: state, sfw: sfw,
                     time: time, motionTime: 10).frame(width: 144, height: 144))
                 renderer.scale = 2
                 time += Double(beat) / 1000
                 return renderer.cgImage
             }
-            emberFrames[sfw] = frames
+            emberFrames[key] = frames
             return frames
         }
 
-        private func showFrame() {
-            let index = BurnPetState.idle.frame(at: Date().timeIntervalSince(start))
-            guard index != frameIndex, frames.indices.contains(index) else { return }
-            frameIndex = index
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            spriteLayer.contents = frames[index]
-            CATransaction.commit()
+        private func showFrameAndScheduleNext() {
+            guard !paused else {
+                stop()
+                return
+            }
+            let elapsed = max(0, Date().timeIntervalSince(start))
+            let (index, delay) = currentState.frameAndDelay(at: elapsed)
+            if (shownState != currentState || shownIndex != index), frames.indices.contains(index) {
+                shownState = currentState
+                shownIndex = index
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                spriteLayer.contents = frames[index]
+                CATransaction.commit()
+            }
+            scheduleNext(in: delay)
+        }
+
+        private func scheduleNext(in delay: Double) {
+            timer?.invalidate()
+            let next = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.showFrameAndScheduleNext()
+                }
+            }
+            next.tolerance = min(0.015, delay * 0.15)
+            timer = next
+            RunLoop.main.add(next, forMode: .common)
         }
 
         func stop() {
@@ -1685,15 +1735,12 @@ struct BurnPetPanelView: View {
 
     var body: some View {
         let state = motion.direction ?? motion.poke ?? motion.demoState ?? store.burnPetState
-        let fast = motion.grabbed || motion.bouncing || [.running, .jumping, .left, .right].contains(state)
+        let isGesture = motion.grabbed || motion.bouncing
         let start = (motion.poke != nil || motion.demoState != nil || [.waving, .jumping].contains(state))
             ? burstStart : continuousStart
         Group {
-            if store.burnPetEnabled && state == .idle && !fast && motion.demoState == nil {
-                BurnPetIdleSprite(pack: motion.pack, sfw: store.burnPetSFW, start: continuousStart)
-                    .allowsHitTesting(false)
-            } else {
-                TimelineView(.animation(minimumInterval: 1.0 / (fast ? 60 : 20), paused: !store.burnPetEnabled)) { tick in
+            if store.burnPetEnabled && isGesture {
+                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !store.burnPetEnabled)) { tick in
                     let elapsed = max(0, tick.date.timeIntervalSince(start))
                     BurnPetPicture(pack: motion.pack, state: state, sfw: store.burnPetSFW,
                                    time: elapsed,
@@ -1701,6 +1748,10 @@ struct BurnPetPanelView: View {
                                    grabbed: motion.grabbed, velocity: motion.velocity)
                         .equatable()
                 }
+            } else {
+                BurnPetSpriteView(pack: motion.pack, state: state, sfw: store.burnPetSFW,
+                                  start: start, paused: !store.burnPetEnabled)
+                    .allowsHitTesting(false)
             }
         }
         .frame(width: size, height: size)
@@ -1881,9 +1932,7 @@ final class BurnPetPanelController: NSObject {
 
     private func sync() {
         let id = store.burnPetID
-        let pack = id.isEmpty
-            ? packs.first { $0.manifest.id == BurnPetPackLoader.preferredID } ?? packs.first
-            : packs.first { $0.manifest.id == id }
+        let pack = id.isEmpty ? packs.first : packs.first { $0.manifest.id == id }
         if motion.pack?.stamp != pack?.stamp || motion.pack?.manifest != pack?.manifest {
             motion.pack = pack
         }
@@ -2225,7 +2274,7 @@ struct BurnPetPreview: View {
 }
 
 @MainActor
-final class RadarBarDelegate: NSObject, NSApplicationDelegate {
+final class RadarBarDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var statusHosting: PassthroughHostingView<MenuBarStatusCapsule>!
     private let popover = NSPopover()
@@ -2267,6 +2316,7 @@ final class RadarBarDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = hostingController
         popover.behavior = .transient
         popover.animates = true
+        popover.delegate = self
 
         store.refresh()
         syncStatusLength()
@@ -2292,6 +2342,14 @@ final class RadarBarDelegate: NSObject, NSApplicationDelegate {
         let fitting = statusHosting.fittingSize
         statusItem.length = max(24, ceil(fitting.width))
         statusItem.button?.toolTip = store.t("menubar.title")
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        store.isPopoverShown = true
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        store.isPopoverShown = false
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {

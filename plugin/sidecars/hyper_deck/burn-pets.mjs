@@ -3,7 +3,6 @@ import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 
 const BUILTIN = 'builtin:ember';
-const PREFERRED = 'bobbycat-burn';
 const validId = (id) => id !== '.' && !id.includes('..') && !/[\/\\\0]/.test(id);
 const inside = (parent, child) => {
   const path = relative(parent, child);
@@ -91,7 +90,7 @@ export function resolvePetAtlas(id, roots = defaultRoots) {
 
 export function petPreferences(config, packs) {
   const selected_id = typeof config.burn_pet_id === 'string' ? config.burn_pet_id : '';
-  const auto = packs.find(({ id }) => id === PREFERRED) ?? packs[0];
+  const auto = packs[0];
   const active_id = (selected_id ? packs.find(({ id }) => id === selected_id) : auto)?.id ?? BUILTIN;
   const size = ['sm', 'md', 'lg'].includes(config.burn_pet_size) ? config.burn_pet_size : 'md';
   return { ok: true, packs, selected_id, active_id, enabled: config.burn_pet_enabled === true,
