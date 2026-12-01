@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -319,8 +319,91 @@ pub fn discover_active_child_sessions(parent_conv_id: &str) -> Vec<ActiveChildSe
     out
 }
 
+/// Returns `true` when a subagent's transcript tail shows it is cleanly parked waiting on
+/// `swarm_wait` or idle at a clean assistant turn end (no active in-flight tool call and no
+/// trailing error), so parked swarm workers never trigger false stalled alarms.
+pub fn is_subagent_cleanly_parked(transcript_path: &Path) -> bool {
+    let Ok(mut file) = File::open(transcript_path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    const TAIL_BYTES: u64 = 16 * 1024;
+    let seeked = meta.len() > TAIL_BYTES;
+    if seeked && file.seek(SeekFrom::Start(meta.len() - TAIL_BYTES)).is_err() {
+        return false;
+    }
+    let mut raw = Vec::with_capacity((meta.len().min(TAIL_BYTES) + 1) as usize);
+    if file.read_to_end(&mut raw).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if seeked && !lines.is_empty() {
+        lines.remove(0);
+    }
+
+    for line in lines.into_iter().rev() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let typ = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let status = v.get("status").and_then(Value::as_str).unwrap_or("");
+        if typ == "SYSTEM_MESSAGE" || typ == "CHECKPOINT" || typ.is_empty() {
+            continue;
+        }
+        if typ == "ERROR_MESSAGE" || status.eq_ignore_ascii_case("ERROR") {
+            return false;
+        }
+        if typ != "PLANNER_RESPONSE" {
+            // Trailing `USER_INPUT` or unresolved `GENERIC` tool result means the turn is active.
+            return false;
+        }
+        if matches!(
+            status.to_ascii_uppercase().as_str(),
+            "RUNNING" | "IN_PROGRESS" | "PENDING"
+        ) {
+            // Still valid if `tool_calls` explicitly invoked `swarm_wait`.
+            let waiting_on_swarm = v
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| {
+                    calls.iter().any(|tc| {
+                        tc.get("name").and_then(Value::as_str).is_some_and(|name| {
+                            name == "swarm_wait"
+                                || name.ends_with("_swarm_wait")
+                                || name.ends_with(":swarm_wait")
+                        })
+                    })
+                });
+            return waiting_on_swarm;
+        }
+
+        let calls = v.get("tool_calls").and_then(Value::as_array);
+        return match calls {
+            None => true,
+            Some(arr) if arr.is_empty() => true,
+            Some(arr) => arr.iter().any(|tc| {
+                tc.get("name").and_then(Value::as_str).is_some_and(|name| {
+                    name == "swarm_wait"
+                        || name.ends_with("_swarm_wait")
+                        || name.ends_with(":swarm_wait")
+                })
+            }),
+        };
+    }
+    false
+}
+
 /// Fast global lookup of currently active (non-killed, not-fully-idle) subagents updated within
 /// `max_age_secs` seconds. Used by the background daemon watchdog with zero full `brain/` scans.
+/// Cleanly parked subagents (waiting on `swarm_wait` or idle at a clean assistant turn end)
+/// are filtered out so parked swarm workers never trigger stalled alarms or OS popups.
 pub fn discover_all_active_subagents(max_age_secs: u64) -> Vec<ActiveChildSession> {
     let db_index = load_antigravity_title_index();
     let now_ms = std::time::SystemTime::now()
@@ -336,6 +419,9 @@ pub fn discover_all_active_subagents(max_age_secs: u64) -> Vec<ActiveChildSessio
         let Some(tpath) = crate::transcript::resolve_transcript_path(None, Some(cid)) else {
             continue;
         };
+        if is_subagent_cleanly_parked(&tpath) {
+            continue;
+        }
         let mtime_ms = fs::metadata(&tpath)
             .ok()
             .and_then(|m| m.modified().ok())
@@ -1117,5 +1203,63 @@ mod tests {
         assert_eq!(head_one.len(), 1);
         assert!(!head_one[0].is_subagent);
         assert_eq!(head_one[0].conversation_id, root_id);
+    }
+
+    #[test]
+    fn detects_cleanly_parked_swarm_workers_vs_active_or_error_subagents() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+
+        // 1. Worker parked on `swarm_wait` -> cleanly parked
+        let p_wait = dir.path().join("swarm_wait.jsonl");
+        fs::write(
+            &p_wait,
+            "{\"step_index\":5,\"type\":\"PLANNER_RESPONSE\",\"status\":\"RUNNING\",\"tool_calls\":[{\"name\":\"swarm_wait\"}]}\n",
+        )
+        .unwrap();
+        assert!(is_subagent_cleanly_parked(&p_wait));
+
+        // 2. Worker finished at clean assistant turn end (no tool_calls, DONE) -> cleanly parked
+        let p_done = dir.path().join("turn_end.jsonl");
+        fs::write(
+            &p_done,
+            "{\"step_index\":6,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"response\":\"Finished slice.\"}\n",
+        )
+        .unwrap();
+        assert!(is_subagent_cleanly_parked(&p_done));
+
+        // 3. Worker with active in-flight `run_command` -> NOT cleanly parked
+        let p_tool = dir.path().join("in_flight.jsonl");
+        fs::write(
+            &p_tool,
+            "{\"step_index\":7,\"type\":\"PLANNER_RESPONSE\",\"status\":\"RUNNING\",\"tool_calls\":[{\"name\":\"run_command\"}]}\n",
+        )
+        .unwrap();
+        assert!(!is_subagent_cleanly_parked(&p_tool));
+
+        // 4. Worker in error loop -> NOT cleanly parked
+        let p_err = dir.path().join("err_loop.jsonl");
+        fs::write(
+            &p_err,
+            concat!(
+                "{\"step_index\":8,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"swarm_wait\"}]}\n",
+                "{\"step_index\":9,\"type\":\"ERROR_MESSAGE\",\"error\":\"EOF\"}\n"
+            ),
+        )
+        .unwrap();
+        assert!(!is_subagent_cleanly_parked(&p_err));
+
+        // 5. Worker just nudged with USER_INPUT -> NOT cleanly parked
+        let p_user = dir.path().join("nudged.jsonl");
+        fs::write(
+            &p_user,
+            concat!(
+                "{\"step_index\":8,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"swarm_wait\"}]}\n",
+                "{\"step_index\":9,\"type\":\"USER_INPUT\",\"content\":\"New task\"}\n"
+            ),
+        )
+        .unwrap();
+        assert!(!is_subagent_cleanly_parked(&p_user));
     }
 }

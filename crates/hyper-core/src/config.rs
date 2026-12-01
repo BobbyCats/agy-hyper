@@ -55,22 +55,42 @@ pub fn default_true() -> bool {
 }
 
 pub fn default_namer_model() -> String {
-    "gemini-3.8-flash-low".to_string()
+    "auto".to_string()
+}
+
+pub fn normalize_namer_model(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("gemini-3.8-flash-low")
+    {
+        default_namer_model()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn deserialize_namer_model<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    Ok(normalize_namer_model(&raw))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionNamingConfig {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_namer_model")]
+    #[serde(default = "default_namer_model", deserialize_with = "deserialize_namer_model")]
     pub model: String,
 }
 
 impl Default for SessionNamingConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             model: default_namer_model(),
         }
     }
@@ -80,8 +100,8 @@ impl Default for SessionNamingConfig {
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
     Observe,
-    Safe,
     #[default]
+    Safe,
     Balanced,
     Hyper,
 }
@@ -130,7 +150,7 @@ pub struct HyperConfig {
     pub enable_mcp_check: bool,
     pub max_wal_entries: usize,
     pub enable_ui_pill: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enable_watchdog_notify: bool,
     #[serde(default = "default_true")]
     pub enable_radar_sound: bool,
@@ -169,7 +189,7 @@ fn default_burn_pet_size() -> String {
 impl Default for HyperConfig {
     fn default() -> Self {
         Self {
-            profile: Profile::Balanced,
+            profile: Profile::Safe,
             allow_outside_workspace: false,
             block_secret_files: true,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
@@ -180,13 +200,13 @@ impl Default for HyperConfig {
             cache_warm_window_secs: DEFAULT_CACHE_WARM_SECS,
             multimodal_cliff_tokens: DEFAULT_MULTIMODAL_CLIFF_TOKENS,
             prewarm_tier2: false,
-            allow_custom_argv_checks: true,
+            allow_custom_argv_checks: false,
             enable_mcp_read: true,
-            enable_mcp_edit: true,
+            enable_mcp_edit: false,
             enable_mcp_check: true,
             max_wal_entries: 100,
             enable_ui_pill: true,
-            enable_watchdog_notify: true,
+            enable_watchdog_notify: false,
             enable_radar_sound: true,
             enable_update_check: true,
             display_currency: default_currency(),
@@ -210,13 +230,13 @@ impl HyperConfig {
         self.profile = profile;
         self.allow_outside_workspace = false;
         self.block_secret_files = true;
+        self.prewarm_tier2 = false;
         match profile {
             Profile::Observe => {
                 self.enable_mcp_read = false;
                 self.enable_mcp_edit = false;
                 self.enable_mcp_check = false;
                 self.allow_custom_argv_checks = false;
-                self.prewarm_tier2 = false;
                 self.session_naming.enabled = false;
             }
             Profile::Safe => {
@@ -224,24 +244,18 @@ impl HyperConfig {
                 self.enable_mcp_edit = false;
                 self.enable_mcp_check = true;
                 self.allow_custom_argv_checks = false;
-                self.prewarm_tier2 = false;
-                self.session_naming.enabled = true;
             }
             Profile::Balanced => {
                 self.enable_mcp_read = true;
                 self.enable_mcp_edit = true;
                 self.enable_mcp_check = true;
                 self.allow_custom_argv_checks = true;
-                self.prewarm_tier2 = false;
-                self.session_naming.enabled = true;
             }
             Profile::Hyper => {
                 self.enable_mcp_read = true;
                 self.enable_mcp_edit = true;
                 self.enable_mcp_check = true;
                 self.allow_custom_argv_checks = true;
-                self.prewarm_tier2 = true;
-                self.session_naming.enabled = true;
             }
         }
     }
@@ -450,7 +464,11 @@ impl HyperConfig {
 
     pub fn load_from(path: &Path) -> Self {
         match fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Ok(raw) => {
+                let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
+                cfg.session_naming.model = normalize_namer_model(&cfg.session_naming.model);
+                cfg
+            }
             Err(_) => Self::default(),
         }
     }
@@ -518,13 +536,27 @@ mod tests {
     }
 
     #[test]
-    fn profile_safe_disables_custom_argv_and_tier2() {
+    fn profile_safe_is_fresh_default_and_disables_custom_argv_tier2_watchdog_and_namer() {
+        let def = HyperConfig::default();
+        assert_eq!(def.profile, Profile::Safe);
+        assert!(!def.allow_custom_argv_checks);
+        assert!(!def.prewarm_tier2);
+        assert!(!def.allow_outside_workspace);
+        assert!(def.block_secret_files);
+        assert!(def.enable_mcp_read);
+        assert!(!def.enable_mcp_edit);
+        assert!(def.enable_mcp_check);
+        assert!(!def.enable_watchdog_notify);
+        assert!(!def.session_naming.enabled);
+        assert_eq!(def.session_naming.model, "auto");
+
         let mut cfg = HyperConfig::default();
+        cfg.apply_profile(Profile::Hyper);
+        assert!(!cfg.prewarm_tier2);
+        assert!(!cfg.session_naming.enabled);
         cfg.apply_profile(Profile::Safe);
         assert!(!cfg.allow_custom_argv_checks);
         assert!(!cfg.prewarm_tier2);
-        assert!(!cfg.allow_outside_workspace);
-        assert!(cfg.block_secret_files);
         assert!(cfg.enable_mcp_read);
         assert!(!cfg.enable_mcp_edit);
         assert!(cfg.enable_mcp_check);
@@ -545,12 +577,14 @@ mod tests {
         assert!(cfg.is_mcp_tool_enabled("hyper_app_cockpit_data"));
         assert!(cfg.is_mcp_tool_enabled("hyper_app_set_profile"));
 
-        // Legacy v0.3 config.json without enable_mcp_* fields preserves existing enabled defaults.
+        // Legacy v0.3 config.json without enable_mcp_* fields preserves existing enabled defaults,
+        // while watchdog & session_naming default silent/opt-in and dead namer model migrates to "auto".
         let legacy: HyperConfig = serde_json::from_str(r#"{"profile":"balanced"}"#).unwrap();
         assert!(legacy.enable_mcp_read);
         assert!(legacy.enable_mcp_edit);
         assert!(legacy.enable_mcp_check);
         assert!(legacy.enable_update_check);
+        assert!(!legacy.enable_watchdog_notify);
         assert!(!legacy.burn_pet_enabled);
         assert_eq!(legacy.burn_pet_id, "");
         assert!(!legacy.burn_pet_sfw);
@@ -559,11 +593,18 @@ mod tests {
         let mut toggled = legacy;
         toggled.set_toggle("enable_update_check", false).unwrap();
         assert!(!toggled.enable_update_check);
-        assert!(toggled.session_naming.enabled);
-        assert_eq!(toggled.session_naming.model, "gemini-3.8-flash-low");
-        toggled.set_toggle("session_naming", false).unwrap();
         assert!(!toggled.session_naming.enabled);
+        assert_eq!(toggled.session_naming.model, "auto");
+        toggled.set_toggle("session_naming", true).unwrap();
+        assert!(toggled.session_naming.enabled);
         assert!(!cfg.session_naming.enabled);
+
+        let migrated: HyperConfig = serde_json::from_str(
+            r#"{"session_naming":{"enabled":true,"model":"gemini-3.8-flash-low"}}"#,
+        )
+        .unwrap();
+        assert!(migrated.session_naming.enabled);
+        assert_eq!(migrated.session_naming.model, "auto");
     }
     #[test]
     fn burn_pet_preferences_round_trip() {

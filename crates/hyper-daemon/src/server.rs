@@ -1,7 +1,7 @@
 use crate::protocol::{DaemonRequest, DaemonResponse};
 use crate::state::{
     build_cockpit_snapshot_with_context, build_statusline_pulse, execute_rollback_unlocked,
-    lookup_prewarm_coalesced, DaemonState,
+    is_temp_workspace_dir, DaemonState,
 };
 use anyhow::{Context, Result};
 use fs2::FileExt;
@@ -19,16 +19,61 @@ use hyper_core::radar::{
     SessionLiveState, SessionRadarResponse,
 };
 use hyper_core::session_index::{search_sessions, SessionSearchQuery};
-use hyper_core::sessions::discover_all_active_subagents;
+use hyper_core::sessions::{discover_all_active_subagents, is_subagent_cleanly_parked};
 use hyper_core::transcript::inspect_transcript_tail;
 use hyper_core::usage::UsageWindow;
 use hyper_core::wal::{inspect_transaction_diff, preflight_rollback_transaction};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const LIFECYCLE_POLL_SECS: u64 = 15;
+const TEMP_DATA_DIR_IDLE_TTL_SECS: u64 = 600;
+
+fn now_epoch_ms_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn unix_path_inode(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(unix)]
+fn unix_file_inode(file: &fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(unix)]
+fn unix_path_matches_inode(path: &Path, expected: (u64, u64)) -> bool {
+    unix_path_inode(path).is_some_and(|cur| cur == expected)
+}
+
+fn temp_data_dir_idle_ttl(data_dir: &Path) -> Option<Duration> {
+    if is_temp_workspace_dir(data_dir) {
+        Some(Duration::from_secs(TEMP_DATA_DIR_IDLE_TTL_SECS))
+    } else {
+        None
+    }
+}
+
+fn should_idle_shutdown(idle_ttl: Option<Duration>, last_rpc_ms: u64, now_ms: u64) -> bool {
+    let Some(ttl) = idle_ttl else {
+        return false;
+    };
+    now_ms.saturating_sub(last_rpc_ms) >= ttl.as_millis() as u64
+}
 
 #[cfg(unix)]
 use tokio::net::UnixListener;
@@ -68,6 +113,7 @@ pub async fn run_daemon_server() -> Result<()> {
         return Ok(());
     };
     let sock = socket_path();
+    let lock = lock_path();
     if sock.exists() {
         let _ = fs::remove_file(&sock);
     }
@@ -78,6 +124,10 @@ pub async fn run_daemon_server() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
     }
+    let expected_sock_inode = unix_path_inode(&sock);
+    let expected_lock_inode = unix_file_inode(&lock_file);
+    let idle_ttl = temp_data_dir_idle_ttl(&HyperConfig::data_dir());
+    let last_rpc_ms = Arc::new(AtomicU64::new(now_epoch_ms_u64()));
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
     let namer = Arc::new(NamerCoordinator::new());
@@ -93,10 +143,31 @@ pub async fn run_daemon_server() -> Result<()> {
     spawn_namer_loop(state.clone(), namer.clone(), shutdown_rx.clone());
     spawn_radar_loop(state.clone(), namer.clone(), radar.clone(), shutdown_rx.clone());
 
+    let mut lifecycle_ticker = tokio::time::interval(Duration::from_secs(LIFECYCLE_POLL_SECS));
+    lifecycle_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    lifecycle_ticker.tick().await;
+
     loop {
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() { break; }
+            }
+            _ = lifecycle_ticker.tick() => {
+                let sock_ok = expected_sock_inode
+                    .is_some_and(|exp| unix_path_matches_inode(&sock, exp));
+                let lock_ok = expected_lock_inode
+                    .is_some_and(|exp| unix_path_matches_inode(&lock, exp));
+                if !sock_ok
+                    || !lock_ok
+                    || should_idle_shutdown(
+                        idle_ttl,
+                        last_rpc_ms.load(Ordering::Relaxed),
+                        now_epoch_ms_u64(),
+                    )
+                {
+                    let _ = shutdown_tx.send(true);
+                    break;
+                }
             }
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue; };
@@ -104,12 +175,14 @@ pub async fn run_daemon_server() -> Result<()> {
                 let namer = namer.clone();
                 let radar = radar.clone();
                 let shutdown_tx = shutdown_tx.clone();
+                let last_rpc = last_rpc_ms.clone();
                 tokio::spawn(async move {
                     let (reader, mut writer) = stream.into_split();
                     let mut buf_reader = BufReader::new(reader);
                     let mut line = String::new();
                     while let Ok(n) = buf_reader.read_line(&mut line).await {
                         if n == 0 { break; }
+                        last_rpc.store(now_epoch_ms_u64(), Ordering::Relaxed);
                         let raw = std::mem::take(&mut line);
                         let st = state.clone();
                         let nm = namer.clone();
@@ -131,8 +204,12 @@ pub async fn run_daemon_server() -> Result<()> {
     if let Ok(mut guard) = state.lock() {
         guard.flush_stats_now();
     }
-    let _ = fs::remove_file(&sock);
-    let _ = fs::remove_file(pid_path());
+    if expected_sock_inode.is_some_and(|exp| unix_path_matches_inode(&sock, exp)) {
+        let _ = fs::remove_file(&sock);
+    }
+    if expected_lock_inode.is_some_and(|exp| unix_path_matches_inode(&lock, exp)) {
+        let _ = fs::remove_file(pid_path());
+    }
     let _ = lock_file.unlock();
     Ok(())
 }
@@ -158,6 +235,8 @@ pub async fn run_daemon_server() -> Result<()> {
     let token = blake3::hash(seed.as_bytes()).to_hex().to_string();
     fs::write(run_dir.join("agy-hyper-v1.addr"), addr.to_string())?;
     fs::write(run_dir.join("agy-hyper-v1.token"), &token)?;
+    let idle_ttl = temp_data_dir_idle_ttl(&HyperConfig::data_dir());
+    let last_rpc_ms = Arc::new(AtomicU64::new(now_epoch_ms_u64()));
     let state = Arc::new(Mutex::new(DaemonState::new()));
     let namer = Arc::new(NamerCoordinator::new());
     let radar = Arc::new(RadarCoordinator::new());
@@ -173,10 +252,26 @@ pub async fn run_daemon_server() -> Result<()> {
     spawn_namer_loop(state.clone(), namer.clone(), shutdown_rx.clone());
     spawn_radar_loop(state.clone(), namer.clone(), radar.clone(), shutdown_rx.clone());
 
+    let mut lifecycle_ticker = tokio::time::interval(Duration::from_secs(LIFECYCLE_POLL_SECS));
+    lifecycle_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    lifecycle_ticker.tick().await;
+
     loop {
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() { break; }
+            }
+            _ = lifecycle_ticker.tick() => {
+                if !lock_path().exists()
+                    || should_idle_shutdown(
+                        idle_ttl,
+                        last_rpc_ms.load(Ordering::Relaxed),
+                        now_epoch_ms_u64(),
+                    )
+                {
+                    let _ = shutdown_tx.send(true);
+                    break;
+                }
             }
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue; };
@@ -185,6 +280,7 @@ pub async fn run_daemon_server() -> Result<()> {
                 let radar = radar.clone();
                 let shutdown_tx = shutdown_tx.clone();
                 let expected_token = token.clone();
+                let last_rpc = last_rpc_ms.clone();
                 tokio::spawn(async move {
                     let (reader, mut writer) = stream.into_split();
                     let mut buf_reader = BufReader::new(reader);
@@ -199,6 +295,7 @@ pub async fn run_daemon_server() -> Result<()> {
                     let mut line = String::new();
                     while let Ok(n) = buf_reader.read_line(&mut line).await {
                         if n == 0 { break; }
+                        last_rpc.store(now_epoch_ms_u64(), Ordering::Relaxed);
                         let raw = std::mem::take(&mut line);
                         let st = state.clone();
                         let nm = namer.clone();
@@ -367,7 +464,7 @@ fn handle_line(
                 match state.lock() {
                     Ok(g) => {
                         let (e, c, ev, bc, uc) = g.snapshot_parts();
-                        (e, c, ev, bc, uc, g.recent_reported_quota())
+                        (e, c, ev, bc, uc, g.recent_live_quota())
                     }
                     Err(_) => return DaemonResponse::err("daemon state lock poisoned"),
                 };
@@ -381,26 +478,12 @@ fn handle_line(
                 conversation_id.as_deref(),
                 transcript_path.as_deref(),
                 cached_radar.as_ref(),
-                recent_quota,
+                recent_quota.as_ref(),
             );
             return DaemonResponse::ok(snap);
         }
-        DaemonRequest::LookupPrewarm { workspace, preset } => {
-            let (revs, cache, in_flight) = match state.lock() {
-                Ok(g) => g.prewarm_lookup_parts(),
-                Err(_) => return DaemonResponse::err("daemon state lock poisoned"),
-            };
-            return match lookup_prewarm_coalesced(
-                &revs,
-                &cache,
-                &in_flight,
-                &workspace,
-                &preset,
-                Duration::from_secs(25),
-            ) {
-                Some(hit) => DaemonResponse::ok(hit),
-                None => DaemonResponse::ok(serde_json::Value::Null),
-            };
+        DaemonRequest::LookupPrewarm { .. } => {
+            return DaemonResponse::ok(serde_json::Value::Null);
         }
         DaemonRequest::StatuslinePulse {
             conversation_id,
@@ -426,6 +509,15 @@ fn handle_line(
                 model.as_deref(),
             );
             return DaemonResponse::ok(pulse);
+        }
+        DaemonRequest::ReportLiveQuota {
+            remaining_pct,
+            family_remaining_pct,
+        } => {
+            if let Ok(g) = state.lock() {
+                g.record_live_quota(remaining_pct, family_remaining_pct);
+            }
+            return DaemonResponse::ok(serde_json::json!({ "ok": true }));
         }
         DaemonRequest::CacheTtlReport { force_sync } => {
             let (config, usage_cache) = match state.lock() {
@@ -561,6 +653,7 @@ fn handle_line(
         DaemonRequest::TelemetryEvent {
             kind,
             workspace,
+            paths,
             duration_ms,
             saved_ms,
             turns_saved,
@@ -568,7 +661,16 @@ fn handle_line(
             blocked,
             ..
         } => {
-            guard.record_event(kind, workspace, duration_ms, saved_ms, turns_saved, detail, blocked);
+            guard.record_event_with_paths(
+                kind,
+                workspace,
+                paths,
+                duration_ms,
+                saved_ms,
+                turns_saved,
+                detail,
+                blocked,
+            );
             DaemonResponse::ok(serde_json::json!({ "recorded": true }))
         }
         DaemonRequest::StoreHandle { label, content } => {
@@ -587,8 +689,8 @@ fn handle_line(
             let rev = guard.watch_workspace(&workspace);
             DaemonResponse::ok(serde_json::json!({ "workspace_rev": rev }))
         }
-        DaemonRequest::NotifyChange { workspace } => {
-            let rev = guard.notify_write(&workspace);
+        DaemonRequest::NotifyChange { workspace, paths } => {
+            let rev = guard.notify_write_paths(&workspace, &paths);
             DaemonResponse::ok(serde_json::json!({ "workspace_rev": rev }))
         }
         DaemonRequest::RecordCheckTarget { workspace, preset } => {
@@ -650,6 +752,7 @@ fn handle_line(
         | DaemonRequest::SearchSessions { .. }
         | DaemonRequest::LookupPrewarm { .. }
         | DaemonRequest::StatuslinePulse { .. }
+        | DaemonRequest::ReportLiveQuota { .. }
         | DaemonRequest::CacheTtlReport { .. }
         | DaemonRequest::UsageSummary { .. }
         | DaemonRequest::RollbackTx { .. }
@@ -1074,7 +1177,9 @@ fn run_watchdog_tick(state: &Arc<Mutex<DaemonState>>, tracker: &mut SubagentWatc
 
         let incident = if streak >= WATCHDOG_ERROR_STREAK_MIN {
             Some(WatchdogIncidentKind::ErrorLoop)
-        } else if idle_secs >= WATCHDOG_STALLED_SECS {
+        } else if idle_secs >= WATCHDOG_STALLED_SECS
+            && !is_subagent_cleanly_parked(&child.transcript_path)
+        {
             Some(WatchdogIncidentKind::Stalled)
         } else {
             None
@@ -1504,5 +1609,62 @@ mod tests {
             }
             _ => panic!("expected AuditShareCard variant"),
         }
+    }
+
+    #[test]
+    fn parses_report_live_quota_and_tracks_lifecycle_hygiene() {
+        let req: DaemonRequest = serde_json::from_str(
+            r#"{"op":"report_live_quota","remaining_pct":0.0,"family_remaining_pct":{"gemini":95.0,"claude-gpt":0.0}}"#,
+        )
+        .expect("valid report_live_quota rpc");
+        let state = Arc::new(Mutex::new(DaemonState::new()));
+        let namer = Arc::new(NamerCoordinator::new());
+        let radar = Arc::new(RadarCoordinator::new());
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+
+        let resp = handle_line(
+            &state,
+            &namer,
+            &radar,
+            &shutdown_tx,
+            &serde_json::to_string(&req).unwrap(),
+        );
+        assert!(matches!(resp, DaemonResponse::Ok { .. }));
+        let live = state.lock().unwrap().recent_live_quota().unwrap();
+        assert_eq!(live.remaining_pct, Some(0.0));
+        assert_eq!(live.family_remaining_pct.get("gemini"), Some(&95.0));
+        assert_eq!(live.family_remaining_pct.get("claude-gpt"), Some(&0.0));
+
+        // Temp data dir enables 10m idle TTL; non-temp data dir disables idle auto-exit.
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "agy-hyper-lifecycle-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let ttl = temp_data_dir_idle_ttl(&tmp_dir).expect("temp dir must enable idle TTL");
+        assert_eq!(ttl, Duration::from_secs(TEMP_DATA_DIR_IDLE_TTL_SECS));
+        assert!(!should_idle_shutdown(Some(ttl), 100_000, 100_000 + 599_000));
+        assert!(should_idle_shutdown(Some(ttl), 100_000, 100_000 + 600_000));
+        assert_eq!(
+            temp_data_dir_idle_ttl(Path::new("/home/example/.gemini/antigravity/agy-hyper")),
+            None
+        );
+
+        #[cfg(unix)]
+        {
+            let sock = tmp_dir.join("test.sock");
+            fs::write(&sock, b"a").unwrap();
+            let orig = unix_path_inode(&sock).unwrap();
+            assert!(unix_path_matches_inode(&sock, orig));
+            fs::remove_file(&sock).unwrap();
+            assert!(!unix_path_matches_inode(&sock, orig));
+            // Replacing with a new file yields a different inode (on standard POSIX FS).
+            let alt = tmp_dir.join("test2.sock");
+            fs::write(&alt, b"b").unwrap();
+            fs::rename(&alt, &sock).unwrap();
+            assert!(!unix_path_matches_inode(&sock, orig));
+        }
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

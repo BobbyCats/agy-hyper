@@ -1,8 +1,8 @@
-use crate::config::{sanitize_id, truncate_utf8_bytes, HyperConfig};
+use crate::config::{normalize_namer_model, sanitize_id, truncate_utf8_bytes, HyperConfig};
 use crate::sessions::{decode_workspace_uris, is_subagent_conversation, percent_decode_utf8};
 use crate::sqlite_util::{
-    run_command_bounded_result, run_sqlite_readonly_tsv, run_sqlite_write_bounded,
-    BoundedExecError,
+    run_command_bounded_with_output, run_sqlite_readonly_tsv, run_sqlite_write_bounded,
+    BoundedOutputError,
 };
 use crate::transcript::resolve_transcript_path;
 use anyhow::{anyhow, Context, Result};
@@ -62,6 +62,67 @@ pub struct SessionTitleState {
     pub last_fingerprint: String,
     pub consecutive_trivial_skips: u32,
     pub updated_at_ms: u64,
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    #[serde(default)]
+    pub last_failed_fingerprint: String,
+    #[serde(default)]
+    pub backoff_until_ms: u64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+fn failure_backoff_ms(consecutive_failures: u32) -> u64 {
+    match consecutive_failures {
+        0 => 0,
+        1 => 120_000,   // 2m
+        2 => 300_000,   // 5m
+        3 => 900_000,   // 15m
+        _ => 3_600_000, // 60m cap
+    }
+}
+
+fn is_in_failure_backoff(
+    state: &SessionTitleState,
+    fingerprint: Option<&str>,
+    now_ms: u64,
+    force: bool,
+) -> bool {
+    if force {
+        return false;
+    }
+    if state.backoff_until_ms > now_ms {
+        return true;
+    }
+    if let Some(fp) = fingerprint {
+        if state.consecutive_failures >= 3
+            && !state.last_failed_fingerprint.is_empty()
+            && state.last_failed_fingerprint == fp
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn record_namer_failure(
+    state: &mut SessionTitleState,
+    fingerprint: &str,
+    err_msg: &str,
+    now_ms: u64,
+) {
+    state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+    state.last_failed_fingerprint = fingerprint.to_string();
+    state.backoff_until_ms = now_ms.saturating_add(failure_backoff_ms(state.consecutive_failures));
+    state.last_error = Some(err_msg.chars().take(240).collect());
+    state.updated_at_ms = now_ms;
+}
+
+fn clear_namer_failure(state: &mut SessionTitleState) {
+    state.consecutive_failures = 0;
+    state.last_failed_fingerprint.clear();
+    state.backoff_until_ms = 0;
+    state.last_error = None;
 }
 
 #[derive(Debug, Clone)]
@@ -1638,6 +1699,26 @@ pub fn synthesize_fallback_title(
     normalize_and_validate_candidate(&raw_cand, prefix).ok()
 }
 
+pub fn build_namer_cli_args(model: &str, prompt: &str, schema: &str) -> Vec<String> {
+    let normalized = normalize_namer_model(model);
+    let mut args = vec!["-p".to_string(), prompt.to_string()];
+    if !normalized.is_empty() && !normalized.eq_ignore_ascii_case("auto") {
+        args.push("--model".to_string());
+        args.push(normalized);
+    }
+    args.extend([
+        "--disable-slash-commands".to_string(),
+        "--sandbox".to_string(),
+        "--output-format".to_string(),
+        "json".to_string(),
+        "--json-schema".to_string(),
+        schema.to_string(),
+        "--print-timeout".to_string(),
+        "18s".to_string(),
+    ]);
+    args
+}
+
 fn invoke_agy_namer_cli(model: &str, prompt: &str) -> Result<(String, String)> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1659,26 +1740,10 @@ fn invoke_agy_namer_cli(model: &str, prompt: &str) -> Result<(String, String)> {
 
     let agy_bin = find_agy_bin();
     let schema = r#"{"type":"object","properties":{"action":{"type":"string","enum":["keep","rename"]},"title":{"type":"string"},"reason":{"type":"string"}},"required":["action","title","reason"]}"#;
+    let cli_args = build_namer_cli_args(model, prompt, schema);
     let mut cmd = Command::new(&agy_bin);
     cmd.current_dir(&tmp_dir)
-        .args([
-            "-p",
-            prompt,
-            "--model",
-            if model.trim().is_empty() {
-                "gemini-3.8-flash-low"
-            } else {
-                model.trim()
-            },
-            "--disable-slash-commands",
-            "--sandbox",
-            "--output-format",
-            "json",
-            "--json-schema",
-            schema,
-            "--print-timeout",
-            "18s",
-        ])
+        .args(&cli_args)
         .env("HOME", &tmp_dir)
         .env("AGY_HYPER_NAMER_WORKER", "1")
         .env("AGY_HYPER_NO_UPDATE_CHECK", "1");
@@ -1692,18 +1757,35 @@ fn invoke_agy_namer_cli(model: &str, prompt: &str) -> Result<(String, String)> {
         }
     }
 
-    let raw_stdout = run_command_bounded_result(
+    let raw_stdout = run_command_bounded_with_output(
         &mut cmd,
         Duration::from_secs(NAMER_CLI_WALL_TIMEOUT_SECS),
         512 * 1024,
     )
     .map_err(|e| match e {
-        BoundedExecError::NotFound => anyhow!("{} binary not found", agy_bin.display()),
-        BoundedExecError::TimedOut => {
+        BoundedOutputError::NotFound => anyhow!("{} binary not found", agy_bin.display()),
+        BoundedOutputError::TimedOut => {
             anyhow!("{} -p exceeded {}s hard wall timeout", agy_bin.display(), NAMER_CLI_WALL_TIMEOUT_SECS)
         }
-        BoundedExecError::NonZeroExit => anyhow!("{} -p exited non-zero", agy_bin.display()),
-        BoundedExecError::SpawnFailed => anyhow!("failed to spawn {} -p", agy_bin.display()),
+        BoundedOutputError::NonZeroExit {
+            code,
+            output_snippet,
+        } => {
+            let code_label = code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "signal".to_string());
+            if output_snippet.is_empty() {
+                anyhow!("{} -p exited non-zero ({})", agy_bin.display(), code_label)
+            } else {
+                anyhow!(
+                    "{} -p exited non-zero ({}): {}",
+                    agy_bin.display(),
+                    code_label,
+                    output_snippet
+                )
+            }
+        }
+        BoundedOutputError::SpawnFailed => anyhow!("failed to spawn {} -p", agy_bin.display()),
     })?;
     let stdout = String::from_utf8_lossy(&raw_stdout);
     let envelope = extract_first_json_object(&stdout)
@@ -1812,6 +1894,7 @@ pub fn discover_unmanaged_recent_agy_sessions(limit: usize) -> Vec<(String, Vec<
     };
 
     let titles_dir = HyperConfig::session_titles_dir();
+    let now_ms = now_epoch_ms_u64();
     let mut results = Vec::new();
     for line in stdout.lines() {
         if results.len() >= cap {
@@ -1837,7 +1920,7 @@ pub fn discover_unmanaged_recent_agy_sessions(limit: usize) -> Vec<(String, Vec<
             continue;
         }
         let st = load_title_state(&titles_dir, cid);
-        if st.locked_manual {
+        if st.locked_manual || is_in_failure_backoff(&st, None, now_ms, false) {
             continue;
         }
         if !st.last_auto_title.is_empty() && !title.is_empty() && title != st.last_auto_title {
@@ -1960,7 +2043,7 @@ pub fn discover_unmanaged_recent_codex_sessions(limit: usize) -> Vec<(String, Ve
         }
         let state_key = format!("codex_{}", tid);
         let st = load_title_state(&titles_dir, &state_key);
-        if st.locked_manual {
+        if st.locked_manual || is_in_failure_backoff(&st, None, now_epoch_ms_u64(), false) {
             continue;
         }
         if !st.last_auto_title.is_empty() && !cur_name.is_empty() && cur_name != st.last_auto_title {
@@ -2174,6 +2257,7 @@ fn process_codex_session_naming_with_options(
         state.locked_manual = false;
         state.lock_reason = None;
         state.last_fingerprint.clear();
+        clear_namer_failure(&mut state);
     } else if state.locked_manual {
         return Ok(NamingOutcome::LockedManual {
             reason: state
@@ -2256,6 +2340,12 @@ fn process_codex_session_naming_with_options(
             reason: "unchanged_fingerprint".into(),
         });
     }
+    let now_ms = now_epoch_ms_u64();
+    if is_in_failure_backoff(&state, Some(&fp), now_ms, force) {
+        return Ok(NamingOutcome::Skipped {
+            reason: "failure_backoff".into(),
+        });
+    }
 
     let synth_turns = vec![NamerTurn {
         user_text: clean_u.clone(),
@@ -2315,6 +2405,7 @@ fn process_codex_session_naming_with_options(
     state.conversation_id = state_key;
     state.last_auto_title = final_title.clone();
     state.last_fingerprint = fp;
+    clear_namer_failure(&mut state);
     state.updated_at_ms = now_epoch_ms_u64();
     let _ = save_title_state(&titles_dir, &state);
 
@@ -2431,6 +2522,7 @@ pub fn process_session_naming_with_options(
         state.lock_reason = None;
         state.last_fingerprint.clear();
         state.consecutive_trivial_skips = 0;
+        clear_namer_failure(&mut state);
     } else if evaluate_manual_lock(&mut state, &conv.title, &conv.tags) {
         let _ = save_title_state(&titles_dir, &state);
         return Ok(NamingOutcome::LockedManual {
@@ -2519,6 +2611,12 @@ pub fn process_session_naming_with_options(
             reason: "unchanged_fingerprint".into(),
         });
     }
+    let now_ms = now_epoch_ms_u64();
+    if is_in_failure_backoff(&state, Some(&fingerprint), now_ms, force) {
+        return Ok(NamingOutcome::Skipped {
+            reason: "failure_backoff".into(),
+        });
+    }
 
     // 5. Generate candidate title via zero-MCP isolated `agy -p`, with deterministic local fallback.
     let before_title = conv.title.clone();
@@ -2553,6 +2651,7 @@ pub fn process_session_naming_with_options(
             if action == "keep" && !prior_for_prompt.is_empty() {
                 state.last_fingerprint = fingerprint;
                 state.consecutive_trivial_skips = 0;
+                clear_namer_failure(&mut state);
                 state.updated_at_ms = now_epoch_ms_u64();
                 let _ = save_title_state(&titles_dir, &state);
                 return Ok(NamingOutcome::Kept {
@@ -2564,27 +2663,57 @@ pub fn process_session_naming_with_options(
             match normalize_and_validate_candidate(&raw_candidate, identity.prefix.as_deref()) {
                 Ok(v) => v,
                 Err(e) => {
+                    let err_msg = format!("invalid candidate {:?}: {}", raw_candidate, e);
                     if prior_for_prompt.is_empty() {
-                        synthesize_fallback_title(
+                        match synthesize_fallback_title(
                             identity.prefix.as_deref(),
                             &all_workspaces,
                             &extracted.turns,
-                        )
-                        .ok_or_else(|| anyhow!("invalid candidate {:?}: {}", raw_candidate, e))?
+                        ) {
+                            Some(fb) => fb,
+                            None => {
+                                record_namer_failure(&mut state, &fingerprint, &err_msg, now_ms);
+                                let _ = save_title_state(&titles_dir, &state);
+                                return Err(anyhow!(err_msg));
+                            }
+                        }
+                    } else if let Some(kept) = preserve_valid_title_on_namer_failure(
+                        &titles_dir,
+                        &mut state,
+                        &fingerprint,
+                        &err_msg,
+                        now_ms,
+                    ) {
+                        return Ok(kept);
                     } else {
-                        return Err(anyhow!("invalid candidate {:?}: {}", raw_candidate, e));
+                        return Err(anyhow!(err_msg));
                     }
                 }
             }
         }
         Err(cli_err) => {
+            let err_msg = cli_err.to_string();
             if prior_for_prompt.is_empty() {
-                synthesize_fallback_title(
+                match synthesize_fallback_title(
                     identity.prefix.as_deref(),
                     &all_workspaces,
                     &extracted.turns,
-                )
-                .ok_or(cli_err)?
+                ) {
+                    Some(fb) => fb,
+                    None => {
+                        record_namer_failure(&mut state, &fingerprint, &err_msg, now_ms);
+                        let _ = save_title_state(&titles_dir, &state);
+                        return Err(cli_err);
+                    }
+                }
+            } else if let Some(kept) = preserve_valid_title_on_namer_failure(
+                &titles_dir,
+                &mut state,
+                &fingerprint,
+                &err_msg,
+                now_ms,
+            ) {
+                return Ok(kept);
             } else {
                 return Err(cli_err);
             }
@@ -2643,10 +2772,34 @@ pub fn process_session_naming_with_options(
     state.last_auto_title = final_title.clone();
     state.last_fingerprint = fingerprint;
     state.consecutive_trivial_skips = 0;
+    clear_namer_failure(&mut state);
     state.updated_at_ms = now_epoch_ms_u64();
     save_title_state(&titles_dir, &state)?;
 
     Ok(NamingOutcome::Renamed { title: final_title })
+}
+
+fn preserve_valid_title_on_namer_failure(
+    titles_dir: &Path,
+    state: &mut SessionTitleState,
+    fingerprint: &str,
+    err_msg: &str,
+    now_ms: u64,
+) -> Option<NamingOutcome> {
+    record_namer_failure(state, fingerprint, err_msg, now_ms);
+    if !state.last_auto_title.trim().is_empty()
+        && validate_title_candidate(state.last_auto_title.trim()).is_ok()
+    {
+        state.last_fingerprint = fingerprint.to_string();
+        state.consecutive_trivial_skips = 0;
+        let _ = save_title_state(titles_dir, state);
+        return Some(NamingOutcome::Kept {
+            title: state.last_auto_title.clone(),
+            reason: "kept_on_cli_failure".into(),
+        });
+    }
+    let _ = save_title_state(titles_dir, state);
+    None
 }
 
 #[cfg(test)]
@@ -2966,5 +3119,81 @@ mod tests {
 
         let missing_dir = dir.path().join("no-discovery-dir");
         assert!(discover_local_ls_in(&missing_dir).is_none());
+    }
+
+    #[test]
+    fn namer_omits_model_for_auto_captures_stderr_and_preserves_turn2_title_with_backoff() {
+        // 1. "auto", empty, and legacy "gemini-3.8-flash-low" omit `--model`; explicit model passes it.
+        let auto_args = build_namer_cli_args("auto", "hello", "{}");
+        assert!(!auto_args.iter().any(|a| a == "--model"));
+        let legacy_args = build_namer_cli_args("gemini-3.8-flash-low", "hello", "{}");
+        assert!(!legacy_args.iter().any(|a| a == "--model"));
+        let custom_args = build_namer_cli_args("gemini-4-hydrogen-low", "hello", "{}");
+        assert!(custom_args.windows(2).any(|w| w == ["--model", "gemini-4-hydrogen-low"]));
+
+        // 2. NonZeroExit captures stderr snippet from child command.
+        #[cfg(unix)]
+        {
+            let mut fail_cmd = Command::new("sh");
+            fail_cmd.args(["-c", "echo 'model gemini-3.8-flash-low not found' >&2; exit 2"]);
+            let err = run_command_bounded_with_output(&mut fail_cmd, Duration::from_secs(2), 4096)
+                .unwrap_err();
+            match err {
+                BoundedOutputError::NonZeroExit {
+                    code,
+                    output_snippet,
+                } => {
+                    assert_eq!(code, Some(2));
+                    assert!(output_snippet.contains("not found"));
+                }
+                other => panic!("expected NonZeroExit, got {:?}", other),
+            }
+        }
+
+        // 3. Turn 2+ failure preserves existing valid title, updates fingerprint + exponential backoff.
+        let dir = tempdir().unwrap();
+        let titles_dir = dir.path().join("session_titles");
+        let mut st = SessionTitleState {
+            conversation_id: "conv-turn2".into(),
+            last_auto_title: "🧩 网关｜修复超时参数".into(),
+            last_fingerprint: "fp-turn-1".into(),
+            ..Default::default()
+        };
+        let now_ms = 1_700_000_000_000u64;
+        let outcome = preserve_valid_title_on_namer_failure(
+            &titles_dir,
+            &mut st,
+            "fp-turn-2",
+            "agy -p exited non-zero (1): unknown model",
+            now_ms,
+        )
+        .expect("Turn 2+ with valid title must return Kept instead of Err");
+        assert_eq!(
+            outcome,
+            NamingOutcome::Kept {
+                title: "🧩 网关｜修复超时参数".into(),
+                reason: "kept_on_cli_failure".into(),
+            }
+        );
+        assert_eq!(st.last_fingerprint, "fp-turn-2");
+        assert_eq!(st.last_failed_fingerprint, "fp-turn-2");
+        assert_eq!(st.consecutive_failures, 1);
+        assert_eq!(st.backoff_until_ms, now_ms + 120_000);
+        assert!(is_in_failure_backoff(&st, Some("fp-turn-2"), now_ms + 45_000, false));
+        assert!(!is_in_failure_backoff(&st, Some("fp-turn-2"), now_ms + 120_001, false));
+        assert!(!is_in_failure_backoff(&st, Some("fp-turn-2"), now_ms + 45_000, true));
+
+        // Exponential backoff increases on consecutive failures and latches circuit breaker at >=3 for unchanged fp.
+        record_namer_failure(&mut st, "fp-turn-2", "err2", now_ms + 200_000);
+        assert_eq!(st.consecutive_failures, 2);
+        assert_eq!(st.backoff_until_ms, now_ms + 200_000 + 300_000);
+        record_namer_failure(&mut st, "fp-turn-2", "err3", now_ms + 600_000);
+        assert_eq!(st.consecutive_failures, 3);
+        assert!(is_in_failure_backoff(
+            &st,
+            Some("fp-turn-2"),
+            now_ms + 10_000_000,
+            false
+        ));
     }
 }

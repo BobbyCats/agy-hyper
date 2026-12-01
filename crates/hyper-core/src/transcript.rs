@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const TAIL_READ_BYTES: u64 = 128 * 1024;
 const ZERO_CACHE_MIN_INPUT_TOKENS: u64 = 1_000;
+const TRANSCRIPT_QUOTA_MAX_AGE_MS: i64 = 2 * 3_600 * 1_000;
 pub const FOUR_X_AGENT_REMEDIATION_HINT: &str =
     "Prefer default agent + AGENTS.md/skills to stay at 1x quota.";
 pub const BANKED_RESET_QUOTA_THRESHOLD_PCT: f64 = 20.0;
@@ -535,10 +536,78 @@ pub fn detect_four_x_agent_risk_in_value(val: &Value) -> Option<String> {
     None
 }
 
+fn now_epoch_ms_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn parse_flexible_timestamp_ms(val: &Value) -> Option<i64> {
+    match val {
+        Value::String(s) => parse_iso8601_epoch_ms(s.trim()),
+        Value::Number(n) => n.as_i64().map(|raw| {
+            if raw.abs() >= 10_000_000_000 {
+                raw
+            } else {
+                raw.saturating_mul(1_000)
+            }
+        }),
+        _ => None,
+    }
+}
+
+fn parse_reset_at_in_text(text: &str) -> Option<i64> {
+    let lower = text.to_ascii_lowercase();
+    for marker in ["resets at ", "reset at ", "resets_at", "reset_at", "resetsat", "resetat"] {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(marker) {
+            let after_idx = search_from + rel + marker.len();
+            let rest = text[after_idx..]
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\''));
+            let token: String = rest
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(c, ')' | ',' | ';' | '"' | '\'' | ']'))
+                .collect();
+            if let Some(ms) = parse_iso8601_epoch_ms(token.trim()) {
+                return Some(ms);
+            }
+            search_from = after_idx;
+        }
+    }
+    None
+}
+
+fn is_quota_object_expired(obj: &serde_json::Map<String, Value>, now_ms: i64) -> bool {
+    for key in ["created_at", "timestamp"] {
+        if let Some(ts_ms) = obj.get(key).and_then(parse_flexible_timestamp_ms) {
+            if now_ms.saturating_sub(ts_ms) > TRANSCRIPT_QUOTA_MAX_AGE_MS {
+                return true;
+            }
+            break;
+        }
+    }
+    for key in ["resets_at", "resetsAt", "reset_at", "resetAt"] {
+        if let Some(reset_ms) = obj.get(key).and_then(parse_flexible_timestamp_ms) {
+            if reset_ms <= now_ms {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Extract reported remaining quota percentage (`0.0..=100.0`) from structured fields or
-/// Antigravity `[quota] ... (NN% remaining` system notices.
+/// Antigravity `[quota] ... (NN% remaining` system notices, discarding expired or past-reset notices.
 pub fn extract_quota_remaining_pct(val: &Value) -> Option<f64> {
+    extract_quota_remaining_pct_at(val, now_epoch_ms_i64())
+}
+
+pub fn extract_quota_remaining_pct_at(val: &Value, now_ms: i64) -> Option<f64> {
     let obj = val.as_object()?;
+    if is_quota_object_expired(obj, now_ms) {
+        return None;
+    }
     for key in ["quota_remaining_pct", "quotaRemainingPct"] {
         if let Some(pct) = obj.get(key).and_then(Value::as_f64) {
             if pct.is_finite() && (0.0..=100.0).contains(&pct) {
@@ -561,6 +630,12 @@ pub fn extract_quota_remaining_pct(val: &Value) -> Option<f64> {
     if let Some(qmap) = obj.get("quota").and_then(Value::as_object) {
         let min_pct = qmap
             .values()
+            .filter(|bucket| {
+                let Some(bobj) = bucket.as_object() else {
+                    return true;
+                };
+                !is_quota_object_expired(bobj, now_ms)
+            })
             .filter_map(|bucket| {
                 bucket
                     .get("remaining_fraction")
@@ -575,16 +650,25 @@ pub fn extract_quota_remaining_pct(val: &Value) -> Option<f64> {
         }
     }
     if let Some(content) = obj.get("content").and_then(Value::as_str) {
-        if let Some(pct) = parse_quota_notice_pct(content) {
+        if let Some(pct) = parse_quota_notice_pct_at(content, now_ms) {
             return Some(pct);
         }
     }
     None
 }
 
-fn parse_quota_notice_pct(text: &str) -> Option<f64> {
+pub fn parse_quota_notice_pct(text: &str) -> Option<f64> {
+    parse_quota_notice_pct_at(text, now_epoch_ms_i64())
+}
+
+fn parse_quota_notice_pct_at(text: &str, now_ms: i64) -> Option<f64> {
     if !text.to_ascii_lowercase().contains("[quota]") {
         return None;
+    }
+    if let Some(reset_ms) = parse_reset_at_in_text(text) {
+        if reset_ms <= now_ms {
+            return None;
+        }
     }
     let lower = text.to_ascii_lowercase();
     let idx = lower.find("% remaining")?;
@@ -1325,5 +1409,64 @@ mod tests {
         let pulse_orch = inspect_transcript_tail(&p_orch, &cfg).unwrap();
         assert!(pulse_orch.orchestrator_active);
         assert!(pulse_orch.orchestrator_evidence.is_some());
+    }
+
+    #[test]
+    fn expires_stale_transcript_quota_notices_by_reset_at_and_entry_age() {
+        let now_ms = parse_iso8601_epoch_ms("2026-12-01T15:00:00Z").unwrap();
+
+        // 1. Past `resets at <RFC3339>` is discarded; future `resets at` is kept.
+        let past_reset = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "content": "[quota] claude-opus-4 (6% remaining, resets at 2026-12-01T14:30:00Z)"
+        });
+        assert_eq!(extract_quota_remaining_pct_at(&past_reset, now_ms), None);
+
+        let exact_reset = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "content": "[quota] claude-opus-4 (6% remaining, resets_at: 2026-12-01T15:00:00Z)"
+        });
+        assert_eq!(extract_quota_remaining_pct_at(&exact_reset, now_ms), None);
+
+        let future_reset = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "content": "[quota] claude-opus-4 (6% remaining, resets at 2026-12-01T16:30:00Z)"
+        });
+        assert_eq!(extract_quota_remaining_pct_at(&future_reset, now_ms), Some(6.0));
+
+        // 2. Entry `created_at` / `timestamp` older than 2 hours is expired; <2h is kept.
+        let old_created = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "created_at": "2026-12-01T12:59:59Z",
+            "content": "[quota] gemini-4-neon-xhigh (6% remaining)"
+        });
+        assert_eq!(extract_quota_remaining_pct_at(&old_created, now_ms), None);
+
+        let old_ts = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "timestamp": "2026-12-01T12:00:00Z",
+            "content": "[quota] gemini-4-neon-xhigh (12% remaining)"
+        });
+        assert_eq!(extract_quota_remaining_pct_at(&old_ts, now_ms), None);
+
+        let fresh_ts = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "timestamp": "2026-12-01T14:00:00Z",
+            "content": "[quota] gemini-4-neon-xhigh (12% remaining)"
+        });
+        assert_eq!(extract_quota_remaining_pct_at(&fresh_ts, now_ms), Some(12.0));
+
+        // 3. End-to-end transcript tail scan ignores stale 6% notice from >2h ago or past reset.
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("stale_quota.jsonl");
+        let content = concat!(
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-xhigh\",\"input_tokens\":5000,\"cache_read_tokens\":25000,\"output_tokens\":200,\"created_at\":\"2020-01-01T00:00:00Z\"}\n",
+            "{\"step_index\":2,\"type\":\"SYSTEM_MESSAGE\",\"created_at\":\"2020-01-01T00:01:00Z\",\"content\":\"[quota] claude-opus-4 (6% remaining, resets at 2020-01-01T05:00:00Z)\"}\n"
+        );
+        fs::write(&p, content).unwrap();
+        let cfg = HyperConfig::default();
+        let pulse = inspect_transcript_tail(&p, &cfg).unwrap();
+        assert_eq!(pulse.quota_remaining_pct, None);
+        assert!(!pulse.banked_reset_ready);
     }
 }

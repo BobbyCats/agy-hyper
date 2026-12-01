@@ -21,6 +21,8 @@ pub enum DaemonRequest {
         #[serde(default)]
         workspace: Option<String>,
         #[serde(default)]
+        paths: Vec<String>,
+        #[serde(default)]
         duration_ms: u64,
         #[serde(default)]
         saved_ms: u64,
@@ -49,6 +51,8 @@ pub enum DaemonRequest {
     },
     NotifyChange {
         workspace: String,
+        #[serde(default)]
+        paths: Vec<String>,
     },
     LookupPrewarm {
         workspace: String,
@@ -77,6 +81,12 @@ pub enum DaemonRequest {
         model: Option<String>,
         #[serde(default)]
         quota_remaining_pct: Option<f64>,
+    },
+    ReportLiveQuota {
+        #[serde(default)]
+        remaining_pct: Option<f64>,
+        #[serde(default)]
+        family_remaining_pct: HashMap<String, f64>,
     },
     CacheTtlReport {
         #[serde(default)]
@@ -265,11 +275,14 @@ pub struct EngineStatus {
     pub ast_cache_entries: usize,
     pub ast_cache_hits: u64,
     pub ast_cache_misses: u64,
+    #[serde(default)]
     pub pack_cache_hits: u64,
+    #[serde(default)]
     pub pack_cache_misses: u64,
     pub tool_counts: HashMap<String, u64>,
     pub total_calls: u64,
     pub total_saved_ms: u64,
+    #[serde(default)]
     pub total_turns_saved: u64,
     pub blocked_security_events: u64,
     pub avg_tool_latency_ms: f64,
