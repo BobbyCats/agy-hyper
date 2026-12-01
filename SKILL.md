@@ -8,7 +8,8 @@ description: Install, verify, configure, inspect usage/telemetry, rollback WAL f
 Use this guide when a user asks you to install, upgrade, verify, configure, troubleshoot, or uninstall **AGY Hyper** (`BobbyCats/agy-hyper`).
 
 > **Architecture & Safety Guarantees (`v0.6.3`)**:
-> - Uses **100% official Antigravity plugin protocols** (MCP, MCP Apps `SEP-1865`, Hooks, Rules, `SIDECAR_UI_ENTRYPOINT_AUX_PANE`), plus an optional native SwiftUI macOS MenuBar companion (`AGYHyperBar`). Does **not** inject into Electron DOM, open CDP debugging ports, or modify `~/.gemini/config/config.json`.
+> - Uses **100% official Antigravity plugin protocols** (MCP, MCP Apps `SEP-1865`, Hooks, Rules, `SIDECAR_UI_ENTRYPOINT_AUX_PANE`), plus an optional native SwiftUI macOS MenuBar & Burn Pet companion (`AGYHyperBar`). Does **not** inject into Electron DOM, open CDP debugging ports, or modify `~/.gemini/config/config.json`.
+> - Defaults to **`Safe` profile** (fast `hyper_pack`/`hyper_search` + passive WAL while preserving native inline edit diffs; pass `--observe` for read-only cockpit mode or `--no-menubar` on macOS to skip `AGYHyperBar` LaunchAgent registration). Hyper Deck organizes telemetry into 4 tabs (**Live / Burn / Rewind / Engine**) with real `agy` Live Quota Runway and 3-language (`en / zh-CN / ja`) redacted Share Card export.
 > - Single ~10MB static Rust binary (`agy-hyper`); zero Rust/Python/`ripgrep`/`git` runtime dependencies required for release installs.
 > - Zero telemetry uploads and zero synchronous hook network calls. `Release Update Radar` uses rate-limit-free GitHub `Location` redirects (`enable_update_check`, or disable with `AGY_HYPER_NO_UPDATE_CHECK=1`) and **never** auto-installs binaries without explicit `agy-hyper update` / **Update Now** (`SHA256SUMS` verified).
 
@@ -35,7 +36,12 @@ agy-hyper update           # download release + SHA256SUMS, verify & atomically 
 
 ### macOS & Linux (SHA-256 verified release)
 ```bash
+# Default Safe profile (native inline diffs preserved)
 curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash
+
+# Zero-intrusion Observe mode, or skip macOS MenuBar LaunchAgent registration
+curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash -s -- --observe
+curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash -s -- --no-menubar
 ```
 
 ### Windows (PowerShell, SHA-256 verified release)
@@ -71,7 +77,7 @@ agy-hyper update --check
 agy-hyper update
 agy-hyper update --dismiss 0.6.3
 
-# Daemon & macOS 120Hz MenuBar radar lifecycle
+# Daemon & native macOS MenuBar radar lifecycle
 agy-hyper daemon status
 agy-hyper daemon start
 agy-hyper daemon stop

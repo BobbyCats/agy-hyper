@@ -83,6 +83,31 @@ test('shares parallel work, refreshes at TTL, and preserves overlapping audit si
   assert.equal(calls.length, 6);
 });
 
+test('preserves disabled 5-hour buckets for clarity alongside 0% weekly caps', async () => {
+  const pausedUsage = {
+    groups: [
+      {
+        name: 'Claude / GPT',
+        buckets: [
+          { id: 'claude-weekly', name: 'Weekly Limit Remaining', window: 'Weekly', remaining_fraction: 0, reset_time: new Date(now + 10 * hour).toISOString() },
+          { id: 'claude-5h', name: 'Five Hour Limit Remaining', window: '5 hours', disabled: true },
+        ],
+      },
+    ],
+  };
+  const parsed = parseOfficialQuota(pausedUsage, credits);
+  assert.equal(parsed.quota.length, 1);
+  assert.equal(parsed.quota[0].remainingPct, 0);
+  assert.equal(parsed.disabledBuckets.length, 1);
+  assert.equal(parsed.disabledBuckets[0].cycleHours, 5);
+  assert.equal(parsed.disabledBuckets[0].familyLabel, 'Claude / GPT');
+  const fetch = createLiveQuota(async () => null, async () => null, async (name) => (name === '/usage' ? pausedUsage : credits), () => now);
+  const res = await fetch();
+  assert.equal(res.available, true);
+  assert.equal(res.disabledBuckets.length, 1);
+  assert.equal(res.disabledBuckets[0].cycleHours, 5);
+});
+
 test('unavailable quota keeps local audit without forwarding upstream errors', async () => {
   const fetch = createLiveQuota(async () => null, async () => ({ total_turns: 1 }), async () => {
     throw new Error('auth');

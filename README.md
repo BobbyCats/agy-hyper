@@ -39,14 +39,17 @@ Analyzing **80 real local sessions (4,184 turns)** exposed two hidden killers: h
 
 ## Install in One Line
 
-Start in **zero-intrusion `Observe` mode** (live cockpit, burn audit & passive WAL capture — native tools and inline diff cards untouched) or install the default `Balanced` mode:
+Installs in the **`Safe` default profile** (fast AST/ripgrep reads + passive WAL while **preserving native inline edit diffs**), or start in zero-intrusion **`Observe` mode** (`--observe`):
 
 ```bash
-# Recommended first try: zero-intrusion Observe mode (macOS & Linux)
+# Default Safe profile (native inline diffs preserved; macOS & Linux)
+curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash
+
+# Zero-intrusion Observe mode (read-only cockpit, burn audit & passive WAL)
 curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash -s -- --observe
 
-# Standard Balanced mode (macOS & Linux)
-curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash
+# Opt out of the macOS MenuBar companion & LaunchAgent login item
+curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash -s -- --no-menubar
 ```
 
 ```powershell
@@ -95,7 +98,7 @@ Terminal essentials:
 agy-hyper audit --share           # 10s local burn audit + anonymized 2x Health Badge PNG (zero paths/UUIDs)
 agy-hyper audit --png audit.png   # full 2x Retina diagnostic PNG (1920x1200, pure Rust)
 agy-hyper radar                   # live 5-state radar across Antigravity & Codex (Waiting/Stalled/Unread/Running)
-agy-hyper menubar status          # inspect native 120Hz macOS MenuBar companion (start|stop|status)
+agy-hyper menubar status          # inspect native macOS MenuBar companion (start|stop|status)
 agy-hyper namer sync              # auto-name recent default-titled sessions (<Emoji> <Code>·<Object>｜<Goal>)
 agy-hyper sessions --query "auth" # <15ms CJK-ready full-text search across Antigravity & Codex threads
 agy-hyper doctor --net            # audit plugin/hook conflicts, skill load, daemon RTT & dual-stack stream health
@@ -126,10 +129,10 @@ Need a clean Health Badge you can share without leaking local context? Run `agy-
 
 ## Live Session Radar, macOS MenuBar & Smart Auto-Naming (`v0.6.0`)
 
-When workspace folders are collapsed in Antigravity — or when you run tasks across both **Antigravity** and **Codex** — active agents, approval prompts, and newly completed tasks disappear behind closed folders, while default chat titles pile up into an unsearchable list. **v0.6.0** solves both in `Hyper Deck` and a native **120Hz SwiftUI macOS MenuBar companion (`AGYHyperBar`)**:
+When workspace folders are collapsed in Antigravity — or when you run tasks across both **Antigravity** and **Codex** — active agents, approval prompts, and newly completed tasks disappear behind closed folders, while default chat titles pile up into an unsearchable list. **v0.6.0** solves both in `Hyper Deck` and a native **SwiftUI macOS MenuBar companion (`AGYHyperBar`)**:
 
-- **5-State Cross-Client Live Radar (`AGYHyperBar` + `Hyper Deck`)**: Surfaces `Waiting` (approval / `ask_question`), `Stalled` (`>=90s` silent tool/subagent), `Unread` (finished runs `>=8s` awaiting review), `Running`, and `Recently Active` sessions across Antigravity & Codex even when sidebar folders are collapsed. Includes subtle completion/approval earcon chimes (1-click mute), 1-click window focus (`⌥+Click` splits right in Antigravity; `codex://threads/<id>` opens Codex), three 60/120Hz open-source motion presets (`Waveform` / `Bars` / `Ripples`), shared `en / zh-CN / ja` i18n, and automatic macOS `LaunchAgent` login startup (`Apple Silicon M1–M4` & `Intel`, macOS 14+).
-- **Zero-MCP Fast Smart Session Auto-Naming (`agy-hyper namer` & `🪄`)**: Automatically renames default-titled windows on Turn 1 and during active `/swarm` runs into structured `<Emoji> <Prefix>·<Object>｜<Goal>` titles (`~2.6s` via an isolated zero-MCP `HOME` sandbox + deterministic pure-Rust fallback). Preserves SQLite `(last_modified_time, last_user_input_time)` when renaming idle sessions so sidebar sort order never drifts, respects manual user renames (`--force` to override), and supports optional workspace prefix rules via `~/.gemini/antigravity/agy-hyper/session_registry.json`.
+- **5-State Cross-Client Live Radar (`AGYHyperBar` + `Hyper Deck`)**: Surfaces `Waiting` (approval / `ask_question`), `Stalled` (`>=90s` silent tool/subagent), `Unread` (finished runs `>=8s` awaiting review), `Running`, and `Recently Active` sessions across Antigravity & Codex even when sidebar folders are collapsed. Includes subtle completion/approval earcon chimes (1-click mute), 1-click window focus (`⌥+Click` splits right in Antigravity; `codex://threads/<id>` opens Codex), three open-source motion presets (`Waveform` / `Bars` / `Ripples`), shared `en / zh-CN / ja` i18n, optional desktop **Burn Pet** companion (built-in Ember with `Noir` / `Clean (SFW)` + custom `pet.json` / `spritesheet.webp` packs), and macOS `LaunchAgent` login startup (pass `--no-menubar` to `install.sh` to opt out; `Apple Silicon M1–M4` & `Intel`, macOS 14+).
+- **Opt-In Smart Session Auto-Naming (`agy-hyper namer` & `🪄`)**: Re-names default-titled windows into structured `<Emoji> <Prefix>·<Object>｜<Goal>` titles (`~2.6s` via an isolated zero-MCP sandbox + deterministic pure-Rust fallback). Preserves SQLite `(last_modified_time, last_user_input_time)` when renaming idle sessions so sidebar sort order never drifts, respects manual user renames (`--force` to override), and supports optional workspace prefix rules via `~/.gemini/antigravity/agy-hyper/session_registry.json`.
 - **`<15ms` CJK-Ready Cross-Client Session Search (`agy-hyper sessions`)**: Instant substring and multi-token search across Antigravity (`conversation_summaries.db` + `brain/`) and Codex (`state_*.sqlite` + `sessions/`), filterable by `--client`, `--group`, and `--days`.
 
 <div align="center">
@@ -143,32 +146,35 @@ When workspace folders are collapsed in Antigravity — or when you run tasks ac
 Docked directly in Antigravity's auxiliary pane via `SIDECAR_UI_ENTRYPOINT_AUX_PANE` (plus interactive inline **MCP Apps (`SEP-1865`)** cards via `hyper_cockpit`), powered 100% offline by **Apache ECharts 6** and **i18next** (`English / 简体中文 / 日本語`, zero CDN). Luminance-synced with your host Light/Dark theme.
 
 - **Real-Time Quota Bleed Alerts, Orchestrator Awareness & 3-Surface Convergence (`v0.6.1`)**: live detection of consecutive `0-cache-read` cold turns (`zero_cache_streak`), `agy v1.5.17+` `4x` custom/plugin agent multiplier risk (`four_x_agent_risk`), intentional Orchestrator (`Neon`/`Carbon`/`Argon` + `Hydrogen`) dual-model runs excluded from false-positive split-cache drops, expanded model coverage (`gemini-4-hydrogen-low`, `gemini-4-argon-medium`, `gemini-pro-orchestrator*`), and `<20%` Low-Quota cues (localized in EN/中文/日本語 across Hyper Deck, MCP App, and MenuBar in `v0.6.3`) — synced from one canonical `CockpitSnapshot` across Sidecar, statusline, `AGYHyperBar`, and a slimmed `SEP-1865` **Session Action Strip** (`cockpit.html` with 1-click `/compact` rescue & abnormal-only radar surfacing). `tx-diff.html` and `agy-hyper tx rollback --preflight` add read-only ETag drift pre-flight checks, synchronous double-click locks, and file-rewind pairing notes for Antigravity Chat-Only Rewind; native browser `title=` / `<select>` chrome is replaced by unified token controls with CI-enforced `scripts/check_ui_guardrails.mjs`, strict `DELETE`-on-write cache invalidation, Windows Python `sqlite3` fallback, and Fail-Small SQLite/subprocess bulkheads.
-- **Layered Zero-Intrusion Design & 1-Click Verified Upgrade (`v0.6.0`)**: start in **Observe** mode (read-only cockpit + live session radar + burn audit + passive WAL capture; native tools & diff cards untouched), switch to **Safe** (bundled reads & preset checks while keeping native `edit_file` inline diffs), or unlock **Balanced / Hyper** full Rust MCP acceleration — plus granular per-tool toggles (`MCP Read`, `MCP Edit`, `MCP Check`, `Release Update Radar`) under **Engine**. When a new release ships, a non-blocking GitHub redirect tag check (zero REST API rate-limit burn, zero hook latency) lights up a subtle `↑ vX.Y.Z` topbar badge for 1-click `SHA256SUMS`-verified upgrade and seamless Sidecar + MenuBar reload.
-- **Simple Mode** keeps daily essentials front and center: context level, Turn P50 (with **3-segment `LLM` / `Local Tools` / `Stream Retry · EOF` latency bars**), step vs. session cache hit rate, linked **Subagent & `run_workflow` Fleet Tree** strip (rolling up synchronous & backgrounded `wf:*` workflow nodes alongside `/swarm` & subagent children, splitting **Coordinator vs. Fleet** cost, surfacing **Shared-Workspace Write-Race** collision pills, highlighting `STALLED` subagents silent `>=90s` and `LOOP ×N` crash-looping subagents with 1-click **Rescue** prompt copy, plus orchestrator→executor split-cache drop badges), session/tree usage ribbon with quick currency switch, **auto-calibrated per-model cache warmth bar** (empirical vs. default TTL badge & loop-guard alerts with 1-click **Copy Pivot**), 4-mode layered profile switch, and **inline WAL Unified Diff preview + 1-click Undo**.
-- **Pro Mode** opens five deep telemetry tabs: **Waterfall** (3-segment `LLM Inference` vs. `Local Tools` vs. `Stream Retry / EOF` attribution so network/proxy resets are immediately distinguished from model or tool slowdowns), **Context** (dual-axis cached/uncached curve + **Context X-Ray** composition bar with net pre-edit delta + live **Split-Session & Model-Switch Cache** breakdown), **Usage** (`24H / 7D / 30D / 90D` incremental ledger across 8 currencies, manual **Sync FX**, plus **Local Burn Audit & TTL Cliffs** with calibrated severity verdict, stream-reset pill, **Split-Cache & Model-Switch** diagnostics, and 1-click **Anonymized Share Card** PNG/SVG export & inline preview), **Engine** (AST/pack/singleflight pre-warm hits, release update check & granular MCP layer switches), and **WAL & Audit**.
+- **Layered Safe-Default Design & 1-Click Verified Upgrade (`v0.6.x`)**: defaults to **Safe** (bundled AST/ripgrep reads & passive WAL while keeping Antigravity's native `edit_file` inline diffs intact), or switch anytime between **Observe** (read-only cockpit + burn audit + passive WAL), **Balanced**, and **Hyper**, plus granular per-tool toggles (`MCP Read`, `MCP Edit`, `MCP Check`, `Release Update Radar`) under **Engine**. When a new release ships, a non-blocking GitHub redirect tag check lights up a subtle `↑ vX.Y.Z` topbar badge for 1-click `SHA256SUMS`-verified upgrade and seamless Sidecar + MenuBar reload.
+- **4-Tab Hyper Deck (`Live / Burn / Rewind / Engine`)**:
+  - **Live** (`Live dashboard` & `All sessions`): real-time cross-client radar, linked **Subagent & `run_workflow` Fleet Tree** (splitting Coordinator vs. Fleet cost, surfacing shared-workspace write races, highlighting `STALLED` / `LOOP ×N` workers with 1-click **Rescue** prompt copy), interactive 4-KPI hero telemetry (`Context` / `Turn P50` / `Cache Hit` / `Hyper Calls`), **auto-calibrated per-model cache warmth bar**, 3-segment execution waterfall (`LLM` / `Local Tools` / `Stream Retry · EOF`), **Context X-Ray**, and `<15ms` CJK session search.
+  - **Burn**: real **`agy` Live Quota & Runway** (official `Weekly` & `5-hour` quota buckets, pace-adjusted runway & banked reset balance, synced back to the daemon for accurate quota alerts), `24H / 7D / 30D / 90D` multi-currency ledger across 8 currencies with manual **Sync FX**, **Local Burn Audit & TTL Cliffs** (`Split-Cache & Model-Switch` diagnostics), and **3-language (`EN / 中文 / 日本語`) Anonymized Share Card** PNG/SVG/clipboard export & inline preview.
+  - **Rewind**: 4-mode Safety Policy switcher (`Observe` / `Safe` / `Balanced` / `Hyper`) and full **BLAKE3 WAL Transaction Ledger** with read-only ETag drift pre-flight checks, inline Unified Diff preview, and 1-click Undo.
+  - **Engine**: optional macOS **Burn Pet** companion controls (built-in Ember `Noir (Smoky)` / `Clean (SFW)` + custom `pet.json` & `spritesheet.webp` pack discovery), Rust daemon RTT/RSS/AST cache metrics, tool call mix, granular per-tool toggles, and Release Update Radar.
 
 <div align="center">
 <table>
   <tr>
     <td align="center" width="50%">
-      <strong>Simple · Empirical TTL, 4-Mode Switch &amp; Inline WAL Diff (Dark)</strong><br/>
+      <strong>Live · Empirical TTL, 4-Mode Switch &amp; Inline WAL Diff (Dark)</strong><br/>
       <sub>~180s empirical TTL · Observe/Safe/Balanced/Hyper · Expandable Unified Diff &amp; 1-click Undo</sub><br/><br/>
-      <img src="./assets/cockpit-simple-dark.png" alt="AGY Hyper Deck Simple Dark" width="100%"/>
+      <img src="./assets/cockpit-simple-dark.png" alt="AGY Hyper Deck Live Dark" width="100%"/>
     </td>
     <td align="center" width="50%">
-      <strong>Simple · Clean Light Cockpit &amp; Delta Chips (Light)</strong><br/>
+      <strong>Live · Clean Light Cockpit &amp; Delta Chips (Light)</strong><br/>
       <sub>Luminance-synced light theme · Empirical warmth bar · Native i18next</sub><br/><br/>
-      <img src="./assets/cockpit-simple-light.png" alt="AGY Hyper Deck Simple Light" width="100%"/>
+      <img src="./assets/cockpit-simple-light.png" alt="AGY Hyper Deck Live Light" width="100%"/>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <strong>Pro · Usage Ledger, Burn Audit &amp; Model TTL Cliffs</strong><br/>
-      <sub>Multi-currency ledger · Empirical TTL pills · Top findings · 1-click Export Card (.svg)</sub><br/><br/>
-      <img src="./assets/cockpit-usage-dark.png" alt="AGY Hyper Deck Usage Ledger and Burn Audit" width="100%"/>
+      <strong>Burn · Live Quota Runway, Usage Ledger &amp; Model TTL Cliffs</strong><br/>
+      <sub>Official agy quota runway · Multi-currency ledger · 3-language Share Card export</sub><br/><br/>
+      <img src="./assets/cockpit-usage-dark.png" alt="AGY Hyper Deck Burn Ledger and Audit" width="100%"/>
     </td>
     <td align="center" width="50%">
-      <strong>Pro · Context Efficiency &amp; Context X-Ray Composition</strong><br/>
+      <strong>Live · Context Efficiency &amp; Context X-Ray Composition</strong><br/>
       <sub>Dual-axis cached/uncached curve · Post-compact X-Ray · 1st-edit load &amp; blanket-read count</sub><br/><br/>
       <img src="./assets/cockpit-context-dark.png" alt="AGY Hyper Deck Context X-Ray" width="100%"/>
     </td>
@@ -177,10 +183,10 @@ Docked directly in Antigravity's auxiliary pane via `SIDECAR_UI_ENTRYPOINT_AUX_P
 </div>
 
 <details>
-<summary><strong>More Views: Pro Turn-by-Turn Execution Waterfall</strong></summary>
+<summary><strong>More Views: Live Turn-by-Turn Execution Waterfall</strong></summary>
 <br/>
 <div align="center">
-  <img src="./assets/cockpit-pro-dark.png" alt="AGY Hyper Deck Pro Waterfall" width="520"/>
+  <img src="./assets/cockpit-pro-dark.png" alt="AGY Hyper Deck Execution Waterfall" width="520"/>
 </div>
 </details>
 
@@ -268,7 +274,7 @@ Reproduce on your own repository:
 agy-hyper doctor [--net] [--json]               # Tree-sitter, gix, plugin/hook conflict audit, skill load & optional stream probe
 agy-hyper update [--check] [--dismiss <ver>] [--version <ver>] [--json]  # SHA-256 verified release check / 1-click upgrade
 agy-hyper daemon start|stop|status              # Manage the shared local Rust daemon
-agy-hyper menubar start|stop|status             # Manage the native 120Hz macOS MenuBar radar companion (AGYHyperBar)
+agy-hyper menubar start|stop|status             # Manage the native macOS MenuBar radar companion (AGYHyperBar)
 agy-hyper radar [--recent 8] [--ack <id>] [--json]  # Inspect 5-state live cross-client session radar
 agy-hyper namer sync [--limit 16] [--json]      # Queue smart auto-naming for recent default-titled sessions
 agy-hyper namer run <conversation_id> [--force] [--json]  # Immediately generate or refresh a session title
@@ -318,7 +324,7 @@ $env:AGY_HYPER_UNINSTALL = "1"; irm https://raw.githubusercontent.com/BobbyCats/
 $env:AGY_HYPER_UNINSTALL = "1"; $env:AGY_HYPER_PURGE = "1"; irm https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.ps1 | iex
 ```
 
-- **Removed**: stops the local Rust daemon, `AGYHyperBar` macOS MenuBar companion (and `~/Library/LaunchAgents/com.agyhyper.menubar.plist`), and Hyper Deck sidecar; deletes `~/.gemini/config/plugins/agy-hyper`; removes `~/.local/bin/agy-hyper` / `~/.local/bin/agy-hyper-bar` (Unix) or the plugin `bin` entry from User `PATH` (Windows).
+- **Removed**: stops the local Rust daemon, `AGYHyperBar` macOS MenuBar companion (and `~/Library/LaunchAgents/com.agyhyper.menubar.plist`), and Hyper Deck sidecar; deletes `~/.gemini/config/plugins/agy-hyper`; removes `~/.local/bin/agy-hyper` / `~/.local/bin/agy-hyper-bar` (Unix) or the plugin `bin` entry from User `PATH` (Windows). Pass `--no-menubar` to `install.sh` at install time if you prefer to skip registering the macOS `LaunchAgent`.
 - **Preserved by default**: `~/.gemini/antigravity/agy-hyper/` (`config.json`, `usage_ledger.json`, and `wal/` undo snapshots) so your custom rates and file backups stay safe unless you pass `--purge` (`-Purge`). `~/.gemini/config/config.json` is never modified at install or uninstall.
 
 ---

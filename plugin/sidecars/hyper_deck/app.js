@@ -306,10 +306,14 @@
   }
 
   function renderPet() {
-    const enabled = petIsEnabled();
-    const hint = t(enabled ? 'deck.pet_on' : 'deck.pet_off');
+    const companion = petPrefs?.companion;
+    const unsupported = companion?.supported === false;
+    const enabled = !unsupported && petIsEnabled();
+    const hint = unsupported
+      ? t('deck.pet_macos_only')
+      : t(enabled ? 'deck.pet_on' : 'deck.pet_off');
     const button = $('btn-pet-top');
-    button.disabled = petSaving || (!petPrefs && !state.lastSnap?.config);
+    button.disabled = unsupported || petSaving || (!petPrefs && !state.lastSnap?.config);
     button.setAttribute('aria-pressed', String(enabled));
     button.setAttribute('aria-label', hint);
     button.dataset.tip = hint;
@@ -319,12 +323,12 @@
     if (state.tab === 'engine') renderBurnPetControls(petPrefs, petSaving, petReadFailed, savePet);
   }
 
-  async function pollPets() {
-    if (petReading || petSaving || state.tab !== 'engine') return;
+  async function pollPets(force = false) {
+    if (petReading || petSaving || (!force && petPrefs && state.tab !== 'engine')) return;
     petReading = true;
     const version = petWriteVersion;
     try {
-      const prefs = await apiFetch('/api/pets', { method: 'GET' }).then((response) => response.json());
+      const prefs = await apiFetch('/api/burn-pet', { method: 'GET' }).then((response) => response.json());
       if (!prefs.ok) throw new Error(prefs.error);
       if (version === petWriteVersion) {
         petPrefs = prefs;
@@ -344,6 +348,10 @@
 
   async function savePet(change) {
     if (petSaving) return;
+    if (petPrefs?.companion?.supported === false && change?.enabled) {
+      showToast(t('deck.pet_macos_only'));
+      return;
+    }
     petSaving = true;
     petWriteVersion += 1;
     renderPet();
@@ -407,22 +415,47 @@
       line(details, 'summary', t('deck.quota_details'));
       const lang = window.i18next?.language || 'en';
       const buckets = result.buckets;
+      const disabledList = Array.isArray(result.disabledBuckets) ? result.disabledBuckets : [];
       const name = (bucket) => [...new Set([bucket.familyLabel, bucket.label].filter(Boolean))].join(' · ');
+      const formatCycle = (bucket, bucketTitle) => {
+        if (bucket.cycleHours === 168) {
+          if (/\bweekly\b|7\s*d\b|周|週/i.test(bucketTitle) || bucketTitle.toLowerCase().includes(t('deck.weekly').toLowerCase())) {
+            return '';
+          }
+          return t('deck.weekly');
+        }
+        if (bucket.cycleHours === 5) {
+          if (/\bfive[\s_-]*hour\b|\b5[\s_-]*h(?:our)?s?\b|5\s*小时|5\s*時間/i.test(bucketTitle) || bucketTitle.toLowerCase().includes(t('deck.five_hour').toLowerCase())) {
+            return '';
+          }
+          return t('deck.five_hour');
+        }
+        const mode = String(bucket.mode || '').trim();
+        if (!mode || bucketTitle.toLowerCase().includes(mode.toLowerCase())) return '';
+        return mode;
+      };
       for (const bucket of buckets) {
         const row = line(fragment, 'div', '', 'quota-bucket');
-        const cycle = bucket.cycleHours === 168 ? t('deck.weekly') : bucket.cycleHours === 5 ? t('deck.five_hour') : bucket.mode;
-        line(row, 'strong', [name(bucket), cycle, `${bucket.remainingPct.toFixed(1)}%`].filter(Boolean).join(' · '));
+        const bucketTitle = name(bucket);
+        const cycle = formatCycle(bucket, bucketTitle);
+        line(row, 'strong', [bucketTitle, cycle, `${bucket.remainingPct.toFixed(1)}%`].filter(Boolean).join(' · '));
         const meter = document.createElement('progress');
         meter.max = 100;
         meter.value = bucket.remainingPct;
-        meter.setAttribute('aria-label', name(bucket));
+        meter.setAttribute('aria-label', bucketTitle);
         row.append(meter);
         line(row, 'div', bucket.resetAt == null ? t('deck.reset_unknown') : t('deck.reset', {
           time: new Date(bucket.resetAt).toLocaleString(lang),
           hours: Math.max(0, (bucket.resetAt - Date.now()) / 3600000).toFixed(1),
         }), 'usage-footnote');
+        const hasPausedFiveHour = bucket.cycleHours === 168 && bucket.remainingPct === 0 && disabledList.some(
+          (d) => d.cycleHours === 5 && (d.familyLabel || '') === (bucket.familyLabel || '')
+        );
+        if (hasPausedFiveHour) {
+          line(row, 'div', t('deck.five_hour_paused_weekly_zero'), 'usage-footnote quota-paused-note');
+        }
         const detail = line(details, 'div', '', 'quota-bucket-detail');
-        line(detail, 'div', name(bucket) + ' · ' + bucketText(bucket));
+        line(detail, 'div', bucketTitle + ' · ' + bucketText(bucket));
         if (bucket.dayRate && bucket.weekRate) {
           const rates = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
           const usd = new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD' });
@@ -741,7 +774,7 @@
       pollAudit();
     }
     if (live && liveView === 'sessions') pollSessions();
-    if (live || tab === 'burn') { renderQuotaStatus(); pollQuota(); }
+    if (tab === 'burn') { renderQuotaStatus(); pollQuota(); }
     render();
     resizeVisibleCharts();
   }
@@ -1353,6 +1386,7 @@
       syncShareLanguage();
       poll(true);
       pollRadar(true);
+      pollPets(true);
       setInterval(() => {
         poll(false);
         pollRadar(false);
@@ -1360,10 +1394,10 @@
       setInterval(() => {
         if (state.tab === 'burn') pollUsage(false);
         else if (state.tab === 'live' && state.liveView === 'sessions') pollSessions(false);
-        if (state.tab === 'live' || state.tab === 'burn') pollQuota();
+        if (state.tab === 'burn' && !document.hidden) pollQuota();
         if (state.tab === 'burn' && !quotaPending) renderQuotaStatus();
       }, 20000);
-      setInterval(pollPets, 15000);
+      setInterval(() => pollPets(false), 15000);
       setInterval(() => { if (state.lastSnap) renderWarmthMeter(state.lastSnap); }, 1000);
     });
 })();

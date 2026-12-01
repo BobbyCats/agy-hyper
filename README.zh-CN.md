@@ -6,7 +6,7 @@
 
 # AGY Hyper
 
-**Google Antigravity（桌面版 & CLI）的本地烧额度体检仪、跨端实时任务雷达（含 macOS 120Hz 顶栏）、行级 WAL Diff 撤回与 Rust 加速侧边栏**
+**Google Antigravity（桌面版 & CLI）的本地烧额度体检仪、跨端实时任务雷达（含 macOS 原生顶栏）、行级 WAL Diff 撤回与 Rust 加速侧边栏**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/BobbyCats/agy-hyper/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/BobbyCats/agy-hyper/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/BobbyCats/agy-hyper?style=flat-square&color=E25B2A&labelColor=1E2022)](https://github.com/BobbyCats/agy-hyper/releases/latest)
@@ -39,14 +39,17 @@
 
 ## 一行安装，装完即用
 
-推荐新手先用 **零侵入 `Observe` 纯观测模式**（只开实时驾驶舱、10 秒烧额度体检与被动 WAL 快照，完全不碰原生工具和行内 Diff 卡片），随时可在侧边栏一键切档：
+默认以 **`Safe` 安全稳健模式** 安装（开启 `hyper_pack` / `hyper_search` 打包加速与被动 WAL 快照，同时**完整保留 Antigravity 原生行内 Diff 卡片**），也可随时追加 `--observe` 启零侵入纯观测模式：
 
 ```bash
-# 推荐首装：零侵入 Observe 纯观测模式（macOS & Linux）
+# 默认 Safe 模式（保留原生行内 Diff 卡片；macOS & Linux）
+curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash
+
+# 零侵入 Observe 纯观测模式（只开驾驶舱、烧额度体检与被动 WAL）
 curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash -s -- --observe
 
-# 标准 Balanced 加速模式（macOS & Linux）
-curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash
+# 跳过 macOS 菜单栏伴侣与 LaunchAgent 开机自启注册
+curl -fsSL https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.sh | bash -s -- --no-menubar
 ```
 
 ```powershell
@@ -95,7 +98,7 @@ git clone https://github.com/BobbyCats/agy-hyper.git && cd agy-hyper && ./instal
 agy-hyper audit --share           # 10 秒本机烧额度诊断 + 脱敏 2x 健康体检卡 PNG（零路径 / 零 UUID）
 agy-hyper audit --png audit.png   # 完整版 2x 高清 PNG 诊断卡（1920x1200，纯 Rust 直出）
 agy-hyper radar                   # 跨 Antigravity & Codex 五态实时任务雷达（待确认 / 卡住 / 未读完成 / 运行中）
-agy-hyper menubar status          # 查看或启停 macOS 原生 120Hz 顶部菜单栏雷达（start|stop|status）
+agy-hyper menubar status          # 查看或启停 macOS 原生顶部菜单栏雷达（start|stop|status）
 agy-hyper namer sync              # 一键扫描并为默认标题窗口生成结构化命名（<Emoji> <短码>·<对象>｜<目标>）
 agy-hyper sessions --query "鉴权" # <15ms 跨 Antigravity & Codex 中文子串与全文检索
 agy-hyper doctor --net            # 排查插件/Hook 冲突、Skill 基线负载、守护进程延迟与双栈流连通性
@@ -126,10 +129,10 @@ agy-hyper ui                      # 在浏览器独立打开 AGY Hyper Deck (127
 
 ## 跨端实时任务雷达、macOS 顶栏与智能会话命名（`v0.6.0`）
 
-当你在 Antigravity 里把项目目录折叠起来，或者同时在 **Antigravity** 与 **Codex** 间多开任务时，后台正在跑、卡在审批或已经跑完的会话会被折叠目录彻底遮住，而默认英文/截断会话标题也会越堆越难找。**v0.6.0** 在 `Hyper Deck` 侧边栏与 **macOS 原生 120Hz SwiftUI 顶部菜单栏伴侣（`AGYHyperBar`）** 中同步补齐跨端调度闭环：
+当你在 Antigravity 里把项目目录折叠起来，或者同时在 **Antigravity** 与 **Codex** 间多开任务时，后台正在跑、卡在审批或已经跑完的会话会被折叠目录彻底遮住，而默认英文/截断会话标题也会越堆越难找。**v0.6.0** 在 `Hyper Deck` 侧边栏与 **macOS 原生 SwiftUI 顶部菜单栏伴侣（`AGYHyperBar`）** 中同步补齐跨端调度闭环：
 
-- **五态跨端实时任务雷达（`AGYHyperBar` + `Hyper Deck`）**：即使左侧项目目录全部折叠，也能实时浮出跨 Antigravity 与 Codex 的 `待确认`（工具授权 / `ask_question`）、`疑似卡住`（静默 `>=90s`）、`新完成未读`（耗时 `>=8s` 跑完待审阅）、`运行中` 与 `最近活跃窗口`。内置克制的完成/待批提示音（一键静音）、点击卡片直达对应窗口（按住 `⌥` 点击可在 Antigravity 右侧分屏打开；Codex 自动唤起 `codex://threads/<id>`）、三套 60/120Hz 开源物理动效（`声波` / `律动` / `涟漪`）、`中 / EN / 日` 三语实时同步，以及 macOS `LaunchAgent` 开机自启（原生支持 `Apple Silicon M1–M4` 与 `Intel`，macOS 14+）。
-- **零 MCP 冷启阻塞的智能会话自动命名（`agy-hyper namer` & `🪄`）**：新窗口首轮对话与 `/swarm` 机群运行期间自动重命名为 `<Emoji> <短码>·<对象>｜<目标>`（采用隔离零 MCP 沙箱调用 + 纯 Rust 确定性兜底，命名耗时从 `>25s` 压至 `~2.6s`）。改写空闲历史窗口时自动快照并还原 SQLite `(last_modified_time, last_user_input_time)`，保证侧边栏原有排序纹丝不动；自动锁定你手动改过的标题（传 `--force` 可显式覆盖），并支持通过 `~/.gemini/antigravity/agy-hyper/session_registry.json` 自定义项目目录短码规则。
+- **五态跨端实时任务雷达（`AGYHyperBar` + `Hyper Deck`）**：即使左侧项目目录全部折叠，也能实时浮出跨 Antigravity 与 Codex 的 `待确认`（工具授权 / `ask_question`）、`疑似卡住`（静默 `>=90s`）、`新完成未读`（耗时 `>=8s` 跑完待审阅）、`运行中` 与 `最近活跃窗口`。内置克制的完成/待批提示音（一键静音）、点击卡片直达对应窗口（按住 `⌥` 点击可在 Antigravity 右侧分屏打开；Codex 自动唤起 `codex://threads/<id>`）、三套开源物理动效（`声波` / `律动` / `涟漪`）、`中 / EN / 日` 三语实时同步、可选桌面 **烧钱宠物（Burn Pet）** 伴侣（内置小火苗支持 `暗黑 · 烟火` / `纯净 · 办公` 及自定义 `pet.json` + `spritesheet.webp` 皮肤包），以及 macOS `LaunchAgent` 开机自启（`install.sh --no-menubar` 可跳过注册；原生支持 `Apple Silicon M1–M4` 与 `Intel`，macOS 14+）。
+- **按需启用的智能会话命名（`agy-hyper namer` & `🪄`）**：支持按需将默认标题窗口重命名为 `<Emoji> <短码>·<对象>｜<目标>`（采用隔离零 MCP 沙箱调用 + 纯 Rust 确定性兜底，命名耗时 `~2.6s`）。改写空闲历史窗口时自动快照并还原 SQLite `(last_modified_time, last_user_input_time)`，保证侧边栏原有排序纹丝不动；自动锁定你手动改过的标题（传 `--force` 可显式覆盖），并支持通过 `~/.gemini/antigravity/agy-hyper/session_registry.json` 自定义项目目录短码规则。
 - **`<15ms` 跨端中文全文检索（`agy-hyper sessions`）**：摆脱 SQLite 默认分词器对中文子串的漏召回，毫秒级联查 Antigravity（`conversation_summaries.db` + `brain/`）与 Codex（`state_*.sqlite` + `sessions/`），支持按 `--client`、`--group`、`--days` 过滤。
 
 <div align="center">
@@ -143,32 +146,35 @@ agy-hyper ui                      # 在浏览器独立打开 AGY Hyper Deck (127
 通过官方 `SIDECAR_UI_ENTRYPOINT_AUX_PANE` 协议原生嵌入右侧边栏（并支持 `SEP-1865` **MCP Apps** 协议在对话流内联渲染 `hyper_cockpit` 与 `tx-diff` 交互卡片），100% 本地离线内置 **Apache ECharts 6** 与 **i18next**（`English / 简体中文 / 日本語`，零外网 CDN），自动同步宿主明暗主题。
 
 - **实时配额失血双红灯、Orchestrator 识别与三端界面收敛（`v0.6.1`）**：实时监测连续 `0-cache-read` 失血（`zero_cache_streak`）与 `agy v1.5.17+` 4x 自定义/插件 Agent 倍率风险（`four_x_agent_risk`），精准识别 Orchestrator（`Neon`/`Carbon`/`Argon` + `Hydrogen`）双模型协同以避免误报缓存分裂，补齐 `gemini-4-hydrogen-low`、`gemini-4-argon-medium`、`gemini-pro-orchestrator*` 模型表与 `<20%` 低额度提醒（`v0.6.3` 起全部告警正文与建议在侧边栏、MCP App 与 macOS 顶栏完整支持 EN/中文/日本語三语本地化）；全部状态由单一权威 `CockpitSnapshot` 同步驱动 Sidecar、`statusline`、`AGYHyperBar` 及瘦身后的 `SEP-1865` **会话动作条**（`cockpit.html`，常态折叠、异常自动浮出 + 一键 `/compact` 救援）。`tx-diff.html` 与 `agy-hyper tx rollback --preflight` 补齐只读 ETag 漂移预检、防双击在途锁与 Chat-Only Rewind 协同说明；全面清零原生 `title=`/`<select>` 并通过 CI 护栏脚本 `scripts/check_ui_guardrails.mjs` 门禁守护，叠加写时严格 `DELETE` 缓存失效、Windows Python `sqlite3` 兜底与 SQLite/子进程舱壁隔离。
-- **分层零侵入架构与无感更新雷达（`v0.6.0`）**：支持先用 **纯观测（Observe）** 模式（只开侧边栏驾驶舱、跨端实时雷达、烧钱诊断与被动 WAL 快照，完全不碰原生工具与 Diff 卡片），或切到 **安全稳健（Safe）**（开启打包读与同步校验，同时保留原生 `edit_file` 行内 Diff），也可以一键解锁 **均衡 / 狂暴** 全量 Rust MCP 加速，并在 **引擎** 页独立开关读/写/校验与更新雷达。新版本发布时，通过 GitHub `Location` 重定向头低频检查（零 REST API 60次/小时限流消耗、零 Hook 网络阻塞），在顶部点亮 `↑ vX.Y.Z` 徽章，支持一键 `SHA256SUMS` 校验升级并无缝重载侧边栏与顶栏。
-- **简洁模式**面向日常使用：展示上下文水位、单轮 P50（含 **推理 / 本地工具 / 流重试·EOF 三段式耗时柱**）、本步与会话累计缓存命中、**子代理与 `run_workflow` 机群树状态条**（自动收拢同步与后台完成的 `wf:*` 编排子节点而不刷屏顶层会话列表、拆分**主控 vs 机群**等价估值、点亮**共享工作区并发写冲突**告警徽章、高亮静默 `>=90s` 的 `STALLED` 卡死与 `连崩 ×N` 子代理并支持**一键救援**，以及主控→子代理切换缓存掉率徽章）、**本会话/整树等价估值缎带**（支持一键切货币）、**分模型自适应缓存保鲜条**（实测/默认 TTL 徽章与连续失败熔断预警 + **一键复制止损指令**）、四档分层模式切换，以及 **WAL 行级 Unified Diff 内联审阅 + 一键撤回**。
-- **极客模式**展开五大深度视图：**耗时瀑布**（`模型推理` / `本地工具` / `流重试·EOF` 三段拆解，一眼看清慢在模型、工具还是网络断流重试）、**上下文轨迹**（双轴堆叠面积曲线 + **上下文 X-Ray 透视条**与首改净增徽章 + 当前会话**切模型与子代理缓存损耗**明细）、**用量账本**（`24H / 7D / 30D / 90D` 增量统计 + 8 种货币 + 手动 **同步汇率** + **本机烧钱诊断与 TTL 断崖**，内置校准评级、流断连重试胶囊、**切模型/子代理缓存诊断**与一键**脱敏分享体检卡** PNG/SVG 导出及内联预览）、**引擎与缓存**（AST/打包/Singleflight 预热命中 + 手动检查更新 + 细粒度 MCP 开关）、**回滚与审计**。
+- **分层 Safe 默认策略与无感更新雷达（`v0.6.x`）**：默认以 **安全稳健（Safe）** 模式启动（开启打包读与同步校验，同时完整保留 Antigravity 原生 `edit_file` 行内 Diff），也可以随时切至 **纯观测（Observe）**（零侵入驾驶舱 + 烧钱诊断 + 被动 WAL）或解锁 **均衡 / 狂暴** 全量 Rust MCP 加速，并在 **引擎** 页独立开关读写校验与更新雷达。新版本发布时通过 GitHub `Location` 重定向头低频检查，在顶部点亮 `↑ vX.Y.Z` 徽章支持一键 `SHA256SUMS` 校验升级。
+- **四标签 Hyper Deck 驾驶舱（`Live 现场 / Burn 烧钱 / Rewind 撤回 / Engine 引擎`）**：
+  - **Live（现场 · 实时驾驶舱 / 全部会话）**：跨端实时任务雷达、**子代理与 `run_workflow` 机群树**（拆分主控 vs 机群估值、高亮共享工作区写冲突与 `STALLED` / `连崩 ×N` 子代理并支持一键救援）、四合一实时指标（`记忆占用` / `单轮 P50` / `缓存命中` / `Hyper 调用`）、**分模型自适应缓存保鲜条**、三段式耗时瀑布（`模型推理` / `本地工具` / `流重试·EOF`）、**上下文 X-Ray 透视**，以及 `<15ms` 跨端中文全文检索。
+  - **Burn（烧钱 · 额度续航与账本）**：直连 `agy` CLI 读取真实 **官方配额与续航估算**（`周额度` 与 `5 小时额度` 实时余量、速率估算续航与刷新券余量，并同步回传守护进程校准低额度告警）、`24H / 7D / 30D / 90D` 八币种本地账本、**本机烧钱诊断与 TTL 断崖**（含切模型/子代理缓存诊断），以及 **三语（中 / EN / 日本語）脱敏分享体检卡** PNG/SVG/剪贴板导出与内联预览。
+  - **Rewind（撤回 · 安全策略与事务）**：四档安全策略切换（`Observe` / `Safe` / `Balanced` / `Hyper`）与完整的 **BLAKE3 WAL 事务账本**，内置只读 ETag 漂移预检、行级 Unified Diff 审阅与一键原子撤回。
+  - **Engine（引擎 · 桌面宠物与底层开关）**：可选 macOS **烧钱宠物（Burn Pet）** 面板（内置小火苗支持 `暗黑 · 烟火` / `纯净 · 办公` 及自定义 `pet.json` + `spritesheet.webp` 皮肤包）、Rust 守护进程 RTT/RSS/AST 缓存指标、工具调用构成、细粒度开关与发布更新雷达。
 
 <div align="center">
 <table>
   <tr>
     <td align="center" width="50%">
-      <strong>简洁模式 · 实测 TTL、四档模式与行级 WAL Diff（深色）</strong><br/>
+      <strong>Live 现场 · 实测 TTL、四档策略与行级 WAL Diff（深色）</strong><br/>
       <sub>~180s 实测缓存保鲜 · Observe/Safe/Balanced/Hyper · 展开红绿 Diff 与一键撤回</sub><br/><br/>
-      <img src="./assets/cockpit-simple-dark.png" alt="AGY Hyper Deck 简洁模式深色" width="100%"/>
+      <img src="./assets/cockpit-simple-dark.png" alt="AGY Hyper Deck 现场模式深色" width="100%"/>
     </td>
     <td align="center" width="50%">
-      <strong>简洁模式 · 浅色主题与改动行数标记（浅色）</strong><br/>
+      <strong>Live 现场 · 浅色主题与改动行数标记（浅色）</strong><br/>
       <sub>自适应宿主浅色主题 · 实测 TTL 徽章 · 原生 i18next 三语切换</sub><br/><br/>
-      <img src="./assets/cockpit-simple-light.png" alt="AGY Hyper Deck 简洁模式浅色" width="100%"/>
+      <img src="./assets/cockpit-simple-light.png" alt="AGY Hyper Deck 现场模式浅色" width="100%"/>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <strong>极客模式 · 用量账本、烧钱诊断与模型 TTL 断崖</strong><br/>
-      <sub>多币种本地账本 · 实测断崖胶囊 · 核心发现 · 一键导出 SVG 战报卡</sub><br/><br/>
+      <strong>Burn 烧钱 · 官方额度续航、用量账本与模型 TTL 断崖</strong><br/>
+      <sub>真实 agy 额度续航 · 多币种本地账本 · 三语脱敏分享体检卡</sub><br/><br/>
       <img src="./assets/cockpit-usage-dark.png" alt="AGY Hyper Deck 用量账本与诊断" width="100%"/>
     </td>
     <td align="center" width="50%">
-      <strong>极客模式 · 双轴上下文曲线与上下文 X-Ray 透视</strong><br/>
+      <strong>Live 现场 · 双轴上下文曲线与上下文 X-Ray 透视</strong><br/>
       <sub>命中率双轴轨迹 · 压缩后窗口成分拆解 · 首改水位与地毯读计数</sub><br/><br/>
       <img src="./assets/cockpit-context-dark.png" alt="AGY Hyper Deck 上下文 X-Ray" width="100%"/>
     </td>
@@ -177,10 +183,10 @@ agy-hyper ui                      # 在浏览器独立打开 AGY Hyper Deck (127
 </div>
 
 <details>
-<summary><strong>更多视图：极客模式 · 逐轮耗时火焰图</strong></summary>
+<summary><strong>更多视图：Live 现场 · 逐轮耗时火焰图</strong></summary>
 <br/>
 <div align="center">
-  <img src="./assets/cockpit-pro-dark.png" alt="AGY Hyper Deck 极客瀑布图" width="520"/>
+  <img src="./assets/cockpit-pro-dark.png" alt="AGY Hyper Deck 耗时瀑布图" width="520"/>
 </div>
 </details>
 
@@ -268,7 +274,7 @@ Apple Silicon 实机 Release（LTO 优化）通过 `./bench/run-bench.sh` 实测
 agy-hyper doctor [--net] [--json]               # Tree-sitter、gix、插件/Hook 冲突审计、Skill 基线与双栈流连通性体检
 agy-hyper update [--check] [--dismiss <ver>] [--version <ver>] [--json]  # SHA-256 校验检查更新 / 一键原子升级
 agy-hyper daemon start|stop|status              # 管理本地共享 Rust 守护进程
-agy-hyper menubar start|stop|status             # 管理 macOS 原生 120Hz 顶部菜单栏雷达伴侣（AGYHyperBar）
+agy-hyper menubar start|stop|status             # 管理 macOS 原生顶部菜单栏雷达伴侣（AGYHyperBar）
 agy-hyper radar [--recent 8] [--ack <id>] [--json]  # 查看跨端五态实时会话雷达快照
 agy-hyper namer sync [--limit 16] [--json]      # 批量扫描并命名仍为默认标题的近期会话
 agy-hyper namer run <conversation_id> [--force] [--json]  # 立即生成或强制刷新指定会话标题
@@ -318,7 +324,7 @@ $env:AGY_HYPER_UNINSTALL = "1"; irm https://raw.githubusercontent.com/BobbyCats/
 $env:AGY_HYPER_UNINSTALL = "1"; $env:AGY_HYPER_PURGE = "1"; irm https://raw.githubusercontent.com/BobbyCats/agy-hyper/main/install.ps1 | iex
 ```
 
-- **移除范围**：停止本地 Rust 守护进程、macOS 顶栏 `AGYHyperBar`（及 `~/Library/LaunchAgents/com.agyhyper.menubar.plist` 开机自启项）与 Hyper Deck 侧边栏服务，删除 `~/.gemini/config/plugins/agy-hyper`，清理 `~/.local/bin/agy-hyper` / `~/.local/bin/agy-hyper-bar` 软链（Unix）或用户 `PATH` 中的插件目录（Windows）。
+- **移除范围**：停止本地 Rust 守护进程、macOS 顶栏 `AGYHyperBar`（及 `~/Library/LaunchAgents/com.agyhyper.menubar.plist` 开机自启项）与 Hyper Deck 侧边栏服务，删除 `~/.gemini/config/plugins/agy-hyper`，清理 `~/.local/bin/agy-hyper` / `~/.local/bin/agy-hyper-bar` 软链（Unix）或用户 `PATH` 中的插件目录（Windows）。安装时如不希望注册 macOS `LaunchAgent`，可传 `install.sh --no-menubar`。
 - **默认保留**：保留 `~/.gemini/antigravity/agy-hyper/`（`config.json`、`usage_ledger.json` 与 `wal/` 撤回快照），防止误删自定义单价或文件备份；如需彻底清空，追加 `--purge`（Windows 为 `-Purge`）即可。安装与卸载全程均不触碰 `~/.gemini/config/config.json`。
 
 ---

@@ -23,7 +23,7 @@ test('pack scan is deterministic, honors root precedence and confines manifests 
   writeFileSync(join(broken, 'atlas.png'), 'incomplete atlas');
   const primary = writePack(agy, 'Local Ember', 'ember');
   writePack(codex, 'Other Ember', 'ember');
-  writePack(codex, 'Preferred', 'bobbycat-burn');
+  writePack(codex, 'Alpha Spark', 'alpha-spark');
   writePack(codex, 'Traversal', 'bad', '../Other Ember/atlas.png');
   const escaped = writePack(agy, 'Escape', 'escaped', 'link.png');
   symlinkSync(join(primary, 'atlas.png'), join(escaped, 'link.png'));
@@ -45,8 +45,9 @@ test('pack scan is deterministic, honors root precedence and confines manifests 
   }
   const packs = scanPetPacks([agy, codex]);
   assert.deepEqual(packs.map(({ id, displayName }) => [id, displayName]),
-    [['bobbycat-burn', 'Preferred'], ['ember', 'Local Ember'], ['webp', 'WebP']]);
-  assert.equal(petPreferences({}, packs).active_id, 'bobbycat-burn');
+    [['alpha-spark', 'Alpha Spark'], ['ember', 'Local Ember'], ['webp', 'WebP']]);
+  assert.equal(petPreferences({}, packs).active_id, 'alpha-spark');
+  assert.equal(petPreferences({}, []).active_id, 'builtin:ember');
   assert.equal(petPreferences({ burn_pet_id: 'builtin:ember' }, packs).active_id, 'builtin:ember');
 });
 

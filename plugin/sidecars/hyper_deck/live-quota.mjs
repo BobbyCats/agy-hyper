@@ -42,18 +42,22 @@ export function parseOfficialQuota(usage, credits) {
   const usageData = usage?.command?.data && typeof usage.command.data === 'object' ? usage.command.data : usage;
   const creditsData = credits?.command?.data && typeof credits.command.data === 'object' ? credits.command.data : credits;
   const groups = Array.isArray(usageData?.groups) ? usageData.groups : [];
+  const disabledBuckets = [];
   const quota = groups.flatMap((group) => (Array.isArray(group?.buckets) ? group.buckets : []).flatMap((bucket) => {
-    if (bucket?.disabled) return [];
+    const familyLabel = typeof group.name === 'string' ? group.name : '';
+    const label = typeof bucket?.name === 'string' ? bucket.name : familyLabel;
+    const mode = typeof bucket?.window === 'string' ? bucket.window : '';
+    const cycle = [mode, bucket?.id, label].join(' ');
+    const cycleHours = /(?:^|[^0-9])5[ _-]*(?:h|hour)|18(?:000|000000)/i.test(cycle) ? 5
+      : /week|(?:^|[^0-9])7[ _-]*(?:d|day)|604800/i.test(cycle) ? 168 : null;
+    if (bucket?.disabled) {
+      if (label) disabledBuckets.push({ id: bucket.id, label, familyLabel, mode, cycleHours });
+      return [];
+    }
     const fraction = number(bucket?.remaining_fraction);
     const parsedReset = typeof bucket?.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
     const resetAt = Number.isFinite(parsedReset) ? parsedReset : null;
-    const familyLabel = typeof group.name === 'string' ? group.name : '';
-    const label = typeof bucket?.name === 'string' ? bucket.name : familyLabel;
     if (fraction === null || fraction < 0 || fraction > 1 || !label) return [];
-    const mode = typeof bucket.window === 'string' ? bucket.window : '';
-    const cycle = [mode, bucket.id, label].join(' ');
-    const cycleHours = /(?:^|[^0-9])5[ _-]*(?:h|hour)|18(?:000|000000)/i.test(cycle) ? 5
-      : /week|(?:^|[^0-9])7[ _-]*(?:d|day)|604800/i.test(cycle) ? 168 : null;
     return [{ id: bucket.id, label, familyLabel, mode, remainingPct: fraction * 100, resetAt, cycleHours }];
   }));
 
@@ -62,7 +66,7 @@ export function parseOfficialQuota(usage, credits) {
   const bankedResets = Array.isArray(banked)
     ? banked.reduce((sum, row) => sum + (number(row?.claimable_count) ?? 1), 0)
     : number(banked?.claimable_count) ?? number(banked) ?? 0;
-  return { quota, credits: number(creditsData?.remaining_credits), bankedResets };
+  return { quota, disabledBuckets, credits: number(creditsData?.remaining_credits), bankedResets };
 }
 
 function family(label) {
@@ -140,7 +144,15 @@ export function createLiveQuota(getUsageSummary, getAuditReport, query = exhaust
           return withEstimate;
         });
         previous = next;
-        return { available: true, fetchedAt, buckets, credits: result.credits, bankedResets: result.bankedResets, attribution };
+        return {
+          available: true,
+          fetchedAt,
+          buckets,
+          disabledBuckets: result.disabledBuckets,
+          credits: result.credits,
+          bankedResets: result.bankedResets,
+          attribution,
+        };
       } catch (error) {
         const reason = knownFailure.has(error?.message) ? error.message : 'command_failed';
         return { available: false, reason, fetchedAt, attribution };

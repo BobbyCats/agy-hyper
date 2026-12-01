@@ -1256,12 +1256,15 @@
       );
     }
 
-    const sessionHyperTurns = bench?.hyper_tool_calls ?? 0;
-    const turnsBasis = bench ? sessionHyperTurns : eng.total_turns_saved || 0;
-    const llmP50 = bench?.median_llm_ms || 0;
-    const estSavedMs = turnsBasis > 0 && llmP50 > 0 ? turnsBasis * llmP50 : 0;
-    $('s-saved').textContent = fmtSec(estSavedMs);
-    setTip($('s-saved-cell'), t('kpi.est_saved_hint', { turns: turnsBasis }));
+    const sessionHyperCalls = bench?.hyper_tool_calls ?? 0;
+    const sessionTotalCalls = bench?.total_tool_calls ?? 0;
+    const engineCalls = Object.values(eng.tool_calls || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    const walCount = (snap.transactions || []).length;
+    const measuredCalls = bench ? sessionHyperCalls : engineCalls;
+    $('s-saved').textContent = bench && sessionTotalCalls > 0
+      ? `${sessionHyperCalls}/${sessionTotalCalls}`
+      : String(measuredCalls);
+    setTip($('s-saved-cell'), t('kpi.est_saved_hint', { calls: measuredCalls, wal: walCount }));
 
     const alertEl = $('cliff-alert');
     if (pulse?.consecutive_error_streak >= 2) {
@@ -1291,7 +1294,7 @@
     }
 
     document.querySelectorAll('.seg-btn[data-profile]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.profile === (cfg.profile || 'balanced'));
+      b.classList.toggle('active', b.dataset.profile === (cfg.profile || 'safe'));
     });
     const secretDot = $('pill-secret').querySelector('i');
     if (secretDot) secretDot.className = cfg.block_secret_files ? 'dot-ok' : 'dot-off';
@@ -1821,7 +1824,8 @@
 
   function renderBurnPetControls(prefs, saving, failed, onChange) {
     const controls = $('burn-pet-controls');
-    const signature = JSON.stringify([prefs, saving, failed, t('deck.pet_controls')]);
+    const lang = window.i18next?.language || 'en';
+    const signature = JSON.stringify([prefs, saving, failed, lang]);
     if (controls.dataset.rendered === signature) return;
     controls.dataset.rendered = signature;
     const focused = controls.contains(document.activeElement) ? document.activeElement.dataset.petControl : null;
@@ -1829,7 +1833,36 @@
       controls.textContent = failed ? t('deck.pet_unavailable') : '';
       return;
     }
+    const companion = prefs.companion;
+    const unsupported = companion?.supported === false;
     const fragment = document.createDocumentFragment();
+    if (unsupported) {
+      const note = document.createElement('div');
+      note.className = 'pet-companion-status';
+      const badge = document.createElement('span');
+      badge.className = 'mono-tag';
+      badge.textContent = t('deck.pet_macos_only');
+      const desc = document.createElement('span');
+      desc.className = 'usage-footnote';
+      desc.textContent = t('deck.pet_macos_only_desc');
+      note.append(badge, desc);
+      fragment.append(note);
+    } else if (companion && companion.supported && !companion.running) {
+      const note = document.createElement('div');
+      note.className = 'pet-companion-status';
+      const badge = document.createElement('span');
+      badge.className = 'status-pill warn';
+      badge.textContent = t('deck.pet_companion_stopped');
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'btn-ghost btn-xs';
+      startBtn.dataset.petControl = 'companion:start';
+      startBtn.disabled = saving;
+      startBtn.textContent = t('deck.pet_companion_start');
+      startBtn.addEventListener('click', () => onChange({ enabled: true, start_companion: true }));
+      note.append(badge, startBtn);
+      fragment.append(note);
+    }
     const group = (field, label, selected, choices) => {
       const section = document.createElement('div');
       section.className = 'burn-pet-group';
@@ -1840,14 +1873,15 @@
       const options = document.createElement('div');
       options.className = field === 'pet_id' ? 'pet-pack-options' : 'seg-inline';
       section.append(caption, options);
-      for (const [value, text] of choices) {
+      for (const [value, text, tip] of choices) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'win-btn';
         button.dataset.petControl = field + ':' + value;
         button.textContent = text;
-        button.disabled = saving;
+        button.disabled = saving || unsupported;
         button.setAttribute('aria-pressed', String(value === selected));
+        if (tip) setTip(button, tip);
         button.addEventListener('click', () => onChange({ [field]: value }));
         options.append(button);
       }
@@ -1856,16 +1890,23 @@
     const activePack = prefs.packs.find(({ id }) => id === prefs.active_id);
     const auto = t('menubar.pet_auto');
     const activeName = activePack?.displayName ?? t('menubar.pet_builtin');
-    $('pet-active-pack').textContent = activeName;
+    $('pet-active-pack').textContent = unsupported ? t('deck.pet_macos_only') : activeName;
     renderPetPreview(prefs.active_id);
-    const autoLabel = prefs.selected_id ? auto : auto + ' · ' + activeName;
-    group('pet_id', t('deck.pet_pack'), prefs.selected_id || '', [
-      ['', autoLabel],
-      ...prefs.packs.map(({ id, displayName }) => [id, displayName]),
-      ['builtin:ember', t('menubar.pet_builtin')],
-    ]);
+    if (prefs.packs.length === 0) {
+      group('pet_id', t('deck.pet_pack'), 'builtin:ember', [['builtin:ember', t('menubar.pet_builtin')]]);
+    } else {
+      const autoLabel = prefs.selected_id ? auto : auto + ' · ' + activeName;
+      group('pet_id', t('deck.pet_pack'), prefs.selected_id || '', [
+        ['', autoLabel],
+        ...prefs.packs.map(({ id, displayName }) => [id, displayName]),
+        ['builtin:ember', t('menubar.pet_builtin')],
+      ]);
+    }
     group('size', t('deck.pet_size'), prefs.size, [['sm', 'S · 88px'], ['md', 'M · 112px'], ['lg', 'L · 144px']]);
-    group('sfw', t('deck.pet_flavor'), prefs.sfw, [[false, t('menubar.pet_noir')], [true, t('menubar.pet_sfw')]]);
+    group('sfw', t('deck.pet_flavor'), prefs.sfw, [
+      [false, t('deck.pet_noir_label'), t('deck.pet_noir_tip')],
+      [true, t('deck.pet_sfw_label'), t('deck.pet_sfw_tip')],
+    ]);
     controls.replaceChildren(fragment);
     if (focused) [...controls.querySelectorAll('button')].find((button) => button.dataset.petControl === focused)?.focus();
   }

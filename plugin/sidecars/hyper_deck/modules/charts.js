@@ -300,26 +300,28 @@
     }
 
     // heroTab === 'saved'
-    const turnsSaved = eng.total_turns_saved || 0;
     const hyperCalls = snap.benchmark?.hyper_tool_calls || 0;
     const totalCalls = snap.benchmark?.total_tool_calls || 0;
+    const engineCalls = Object.values(eng.tool_calls || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    const walCount = (snap.transactions || []).length;
     const rawRatio = snap.benchmark?.hyper_adoption_ratio ?? (totalCalls > 0 ? hyperCalls / totalCalls : 0);
     const pctNum = rawRatio * 100;
     const pctStr = pctNum > 0 && pctNum < 1 ? `${pctNum.toFixed(1)}%` : `${Math.round(pctNum)}%`;
     const astHits = eng.ast_cache_hits || 0;
     const astTotal = astHits + (eng.ast_cache_misses || 0);
-    const packHits = eng.pack_cache_hits || 0;
+    const astRate = astTotal > 0 ? Math.round((astHits / astTotal) * 100) : 0;
+    const measuredCalls = snap.benchmark ? hyperCalls : engineCalls;
 
     $('hero-chart-title').textContent = t('hero.tab_saved');
-    $('hero-chart-meta').textContent = t('hero.turns_unit', { count: turnsSaved });
+    $('hero-chart-meta').textContent = t('hero.calls_unit', { count: measuredCalls });
     setTip($('hero-chart-meta'), '');
     const hyperCounts = turns.map((x) => (x.used_hyper_tools ? Math.max(1, x.tool_calls || 1) : 0));
     const stdCounts = turns.map((x) => (x.used_hyper_tools ? 0 : x.tool_calls || 0));
 
     renderBreakdown($('hero-breakdown'), [
       { color: pal.accent, label: t('hero.row_hyper_share'), value: totalCalls > 0 ? `${hyperCalls}/${totalCalls} (${pctStr})` : '0%' },
-      { color: pal.ok, label: t('hero.row_batched'), value: t('hero.turns_unit', { count: turnsSaved }) },
-      { color: pal.indigo, label: t('hero.row_mem_cache'), value: `AST ${astHits}/${astTotal} · Pack ${packHits}` },
+      { color: pal.ok, label: t('hero.row_wal_checkpoints'), value: String(walCount) },
+      { color: pal.indigo, label: t('hero.row_mem_cache'), value: `AST ${astHits}/${astTotal} (${astRate}%)` },
     ]);
 
     if (!chart) return;
