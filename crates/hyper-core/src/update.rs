@@ -1,4 +1,5 @@
 use crate::config::HyperConfig;
+use crate::sqlite_util::{run_command_bounded_with_output, BoundedOutputError};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -264,6 +265,36 @@ fn null_device_str() -> &'static str {
     }
 }
 
+fn format_exit_status_code(code: Option<i32>) -> String {
+    match code {
+        Some(c) => format!("exit status {c}"),
+        None => "signal".to_string(),
+    }
+}
+
+fn format_bounded_output_error(bin: &str, err: BoundedOutputError) -> String {
+    match err {
+        BoundedOutputError::NotFound => format!("failed to run {}: command not found", bin),
+        BoundedOutputError::SpawnFailed => format!("failed to run {}: spawn failed", bin),
+        BoundedOutputError::TimedOut => format!("{} timed out", bin),
+        BoundedOutputError::NonZeroExit {
+            code,
+            output_snippet,
+        } => {
+            if output_snippet.is_empty() {
+                format!("{} exited {}", bin, format_exit_status_code(code))
+            } else {
+                format!(
+                    "{} exited {}: {}",
+                    bin,
+                    format_exit_status_code(code),
+                    output_snippet
+                )
+            }
+        }
+    }
+}
+
 /// Checks the latest GitHub release without consuming the 60/hr unauthenticated REST rate limit:
 /// 1. Primary: `curl -fsSLI -o /dev/null -w "%{url_effective}" --max-time 4 https://github.com/<repo>/releases/latest`
 /// 2. Fallback: GitHub REST `/repos/<repo>/releases/latest`
@@ -279,22 +310,20 @@ pub fn check_latest_release(repo: &str, current_version: &str) -> Result<UpdateS
     let mut last_err_msg = String::new();
 
     let latest_page = format!("https://github.com/{}/releases/latest", repo_slug);
-    match Command::new(curl_bin())
-        .args([
-            "-fsSLI",
-            "-o",
-            null_device_str(),
-            "-w",
-            "%{url_effective}",
-            "--max-time",
-            "4",
-            &latest_page,
-        ])
-        .stdin(Stdio::null())
-        .output()
-    {
-        Ok(out) if out.status.success() => {
-            let eff = String::from_utf8_lossy(&out.stdout);
+    let mut redirect_cmd = Command::new(curl_bin());
+    redirect_cmd.args([
+        "-fsSLI",
+        "-o",
+        null_device_str(),
+        "-w",
+        "%{url_effective}",
+        "--max-time",
+        "4",
+        &latest_page,
+    ]);
+    match run_command_bounded_with_output(&mut redirect_cmd, Duration::from_secs(6), 512 * 1024) {
+        Ok(stdout) => {
+            let eff = String::from_utf8_lossy(&stdout);
             if let Some(ver) = parse_release_tag_from_url(&eff) {
                 let url = format!("https://github.com/{}/releases/tag/v{}", repo_slug, ver);
                 resolved = Some((ver, url, None));
@@ -305,46 +334,64 @@ pub fn check_latest_release(repo: &str, current_version: &str) -> Result<UpdateS
                 );
             }
         }
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            last_err_msg = format!("redirect check exited {}: {}", out.status, stderr.trim());
+        Err(BoundedOutputError::NonZeroExit {
+            code,
+            output_snippet,
+        }) => {
+            last_err_msg = format!(
+                "redirect check exited {}: {}",
+                format_exit_status_code(code),
+                output_snippet
+            );
         }
-        Err(e) => {
-            last_err_msg = format!("failed to run {}: {}", curl_bin(), e);
+        Err(BoundedOutputError::TimedOut) => {
+            last_err_msg = format!("{} timed out during redirect check", curl_bin());
+        }
+        Err(err) => {
+            last_err_msg = format_bounded_output_error(curl_bin(), err);
         }
     }
 
     if resolved.is_none() {
         let api_url = format!("https://api.github.com/repos/{}/releases/latest", repo_slug);
-        match Command::new(curl_bin())
-            .args([
-                "-fsSL",
-                "--max-time",
-                "4",
-                "-H",
-                "Accept: application/vnd.github+json",
-                &api_url,
-            ])
-            .stdin(Stdio::null())
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let body = String::from_utf8_lossy(&out.stdout);
+        let mut api_cmd = Command::new(curl_bin());
+        api_cmd.args([
+            "-fsSL",
+            "--max-time",
+            "4",
+            "-H",
+            "Accept: application/vnd.github+json",
+            &api_url,
+        ]);
+        match run_command_bounded_with_output(&mut api_cmd, Duration::from_secs(6), 512 * 1024) {
+            Ok(stdout) => {
+                let body = String::from_utf8_lossy(&stdout);
                 if let Some(found) = parse_github_release_api_json(&body, &repo_slug) {
                     resolved = Some(found);
                 } else if last_err_msg.is_empty() {
                     last_err_msg = "no stable semver GitHub release found".to_string();
                 }
             }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
+            Err(BoundedOutputError::NonZeroExit {
+                code,
+                output_snippet,
+            }) => {
                 if last_err_msg.is_empty() {
-                    last_err_msg = format!("API check exited {}: {}", out.status, stderr.trim());
+                    last_err_msg = format!(
+                        "API check exited {}: {}",
+                        format_exit_status_code(code),
+                        output_snippet
+                    );
                 }
             }
-            Err(e) => {
+            Err(BoundedOutputError::TimedOut) => {
                 if last_err_msg.is_empty() {
-                    last_err_msg = format!("failed to run {}: {}", curl_bin(), e);
+                    last_err_msg = format!("{} timed out during API check", curl_bin());
+                }
+            }
+            Err(err) => {
+                if last_err_msg.is_empty() {
+                    last_err_msg = format_bounded_output_error(curl_bin(), err);
                 }
             }
         }
@@ -423,38 +470,26 @@ pub fn parse_sha256sums_entry(sums_text: &str, archive_name: &str) -> Option<Str
     None
 }
 
+#[cfg(not(windows))]
+fn parse_leading_sha256_hex(stdout: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(stdout)
+        .split_whitespace()
+        .next()
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|h| h.to_ascii_lowercase())
+}
+
 pub fn compute_file_sha256(path: &Path) -> Result<String> {
     #[cfg(not(windows))]
     {
-        if let Ok(out) = Command::new("shasum")
-            .arg("-a")
-            .arg("256")
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-        {
-            if out.status.success() {
-                if let Some(hex) = String::from_utf8_lossy(&out.stdout)
-                    .split_whitespace()
-                    .next()
-                    .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
-                {
-                    return Ok(hex.to_ascii_lowercase());
-                }
-            }
-        }
-        if let Ok(out) = Command::new("sha256sum")
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-        {
-            if out.status.success() {
-                if let Some(hex) = String::from_utf8_lossy(&out.stdout)
-                    .split_whitespace()
-                    .next()
-                    .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
-                {
-                    return Ok(hex.to_ascii_lowercase());
+        for (bin, args) in [("shasum", ["-a", "256"].as_slice()), ("sha256sum", &[])] {
+            let mut cmd = Command::new(bin);
+            cmd.args(args).arg(path);
+            if let Ok(stdout) =
+                run_command_bounded_with_output(&mut cmd, Duration::from_secs(15), 64 * 1024)
+            {
+                if let Some(hex) = parse_leading_sha256_hex(&stdout) {
+                    return Ok(hex);
                 }
             }
         }
@@ -463,17 +498,11 @@ pub fn compute_file_sha256(path: &Path) -> Result<String> {
 
     #[cfg(windows)]
     {
-        let out = Command::new("certutil")
-            .arg("-hashfile")
-            .arg(path)
-            .arg("SHA256")
-            .stdin(Stdio::null())
-            .output()
-            .context("invoke certutil -hashfile SHA256")?;
-        if !out.status.success() {
-            bail!("certutil -hashfile failed with {}", out.status);
-        }
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut cmd = Command::new("certutil");
+        cmd.arg("-hashfile").arg(path).arg("SHA256");
+        let stdout = run_command_bounded_with_output(&mut cmd, Duration::from_secs(15), 64 * 1024)
+            .map_err(|e| anyhow!("invoke certutil -hashfile SHA256: {}", format_bounded_output_error("certutil", e)))?;
+        for line in String::from_utf8_lossy(&stdout).lines() {
             let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
             if compact.len() == 64 && compact.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Ok(compact.to_ascii_lowercase());
@@ -801,12 +830,12 @@ fn recycle_sidecar_if_external() {
         if !alive {
             return;
         }
-        if let Ok(out) = Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "args="])
-            .stdin(Stdio::null())
-            .output()
+        let mut ps_cmd = Command::new("ps");
+        ps_cmd.args(["-p", &pid.to_string(), "-o", "args="]);
+        if let Ok(stdout) =
+            run_command_bounded_with_output(&mut ps_cmd, Duration::from_secs(5), 256 * 1024)
         {
-            if String::from_utf8_lossy(&out.stdout).contains("main.mjs") {
+            if String::from_utf8_lossy(&stdout).contains("main.mjs") {
                 unsafe {
                     let _ = libc::kill(pid, libc::SIGTERM);
                 }
@@ -1068,26 +1097,32 @@ pub fn perform_verified_update(
 }
 
 fn download_via_curl(url: &str, dest: &Path) -> Result<()> {
-    let out = Command::new(curl_bin())
-        .arg("-fsSL")
+    let mut cmd = Command::new(curl_bin());
+    cmd.arg("-fsSL")
         .arg("--max-time")
         .arg("60")
         .arg("-o")
         .arg(dest)
-        .arg(url)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("invoke {} for {}", curl_bin(), url))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        bail!(
+        .arg(url);
+    match run_command_bounded_with_output(&mut cmd, Duration::from_secs(65), 64 * 1024) {
+        Ok(_) => Ok(()),
+        Err(BoundedOutputError::NonZeroExit {
+            code,
+            output_snippet,
+        }) => bail!(
             "download failed for {} ({}): {}",
             url,
-            out.status,
-            stderr.trim()
-        );
+            format_exit_status_code(code),
+            output_snippet
+        ),
+        Err(BoundedOutputError::TimedOut) => bail!("download timed out for {}", url),
+        Err(err) => bail!(
+            "invoke {} for {}: {}",
+            curl_bin(),
+            url,
+            format_bounded_output_error(curl_bin(), err)
+        ),
     }
-    Ok(())
 }
 
 pub fn now_epoch_ms_u64() -> u64 {

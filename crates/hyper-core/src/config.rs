@@ -144,7 +144,6 @@ pub struct HyperConfig {
     pub allow_custom_argv_checks: bool,
     #[serde(default = "default_true")]
     pub enable_mcp_read: bool,
-    #[serde(default = "default_true")]
     pub enable_mcp_edit: bool,
     #[serde(default = "default_true")]
     pub enable_mcp_check: bool,
@@ -466,6 +465,17 @@ impl HyperConfig {
         match fs::read_to_string(path) {
             Ok(raw) => {
                 let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
+                // Legacy v0.3 configs for Balanced/Hyper predated `enable_mcp_edit`;
+                // preserve `true` only when the field is explicitly absent from disk.
+                if matches!(cfg.profile, Profile::Balanced | Profile::Hyper) {
+                    if let Ok(serde_json::Value::Object(map)) =
+                        serde_json::from_str::<serde_json::Value>(&raw)
+                    {
+                        if !map.contains_key("enable_mcp_edit") {
+                            cfg.enable_mcp_edit = true;
+                        }
+                    }
+                }
                 cfg.session_naming.model = normalize_namer_model(&cfg.session_naming.model);
                 cfg
             }
@@ -577,9 +587,13 @@ mod tests {
         assert!(cfg.is_mcp_tool_enabled("hyper_app_cockpit_data"));
         assert!(cfg.is_mcp_tool_enabled("hyper_app_set_profile"));
 
-        // Legacy v0.3 config.json without enable_mcp_* fields preserves existing enabled defaults,
-        // while watchdog & session_naming default silent/opt-in and dead namer model migrates to "auto".
-        let legacy: HyperConfig = serde_json::from_str(r#"{"profile":"balanced"}"#).unwrap();
+        // Legacy v0.3 config.json loaded via `load_from` without `enable_mcp_edit` preserves
+        // `true` for Balanced/Hyper, while partial serde deserialization never flips Safe to true.
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy_path = legacy_dir.path().join("config.json");
+        fs::write(&legacy_path, r#"{"profile":"balanced"}"#).unwrap();
+        let legacy = HyperConfig::load_from(&legacy_path);
+        assert_eq!(legacy.profile, Profile::Balanced);
         assert!(legacy.enable_mcp_read);
         assert!(legacy.enable_mcp_edit);
         assert!(legacy.enable_mcp_check);
@@ -624,5 +638,59 @@ mod tests {
         assert_eq!(saved.burn_pet_id, "ember");
         assert_eq!(saved.burn_pet_size, "lg");
         assert!(saved.burn_pet_sfw);
+    }
+
+    #[test]
+    fn partial_json_and_load_from_respect_enable_mcp_edit_defaults_and_overrides() {
+        let empty: HyperConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.profile, Profile::Safe);
+        assert!(!empty.enable_mcp_edit);
+
+        let safe_partial: HyperConfig = serde_json::from_str(r#"{"profile":"safe"}"#).unwrap();
+        assert_eq!(safe_partial.profile, Profile::Safe);
+        assert!(!safe_partial.enable_mcp_edit);
+
+        let observe_partial: HyperConfig =
+            serde_json::from_str(r#"{"profile":"observe"}"#).unwrap();
+        assert_eq!(observe_partial.profile, Profile::Observe);
+        assert!(!observe_partial.enable_mcp_edit);
+
+        let explicit_true_on_safe: HyperConfig =
+            serde_json::from_str(r#"{"profile":"safe","enable_mcp_edit":true}"#).unwrap();
+        assert!(explicit_true_on_safe.enable_mcp_edit);
+
+        let explicit_false_on_balanced: HyperConfig =
+            serde_json::from_str(r#"{"profile":"balanced","enable_mcp_edit":false}"#).unwrap();
+        assert!(!explicit_false_on_balanced.enable_mcp_edit);
+
+        let dir = tempfile::tempdir().unwrap();
+        let balanced_legacy_path = dir.path().join("balanced.json");
+        fs::write(&balanced_legacy_path, r#"{"profile":"balanced"}"#).unwrap();
+        let loaded_balanced = HyperConfig::load_from(&balanced_legacy_path);
+        assert!(loaded_balanced.enable_mcp_edit);
+
+        let hyper_legacy_path = dir.path().join("hyper.json");
+        fs::write(&hyper_legacy_path, r#"{"profile":"hyper"}"#).unwrap();
+        let loaded_hyper = HyperConfig::load_from(&hyper_legacy_path);
+        assert!(loaded_hyper.enable_mcp_edit);
+
+        let safe_legacy_path = dir.path().join("safe.json");
+        fs::write(&safe_legacy_path, r#"{"profile":"safe"}"#).unwrap();
+        let loaded_safe = HyperConfig::load_from(&safe_legacy_path);
+        assert!(!loaded_safe.enable_mcp_edit);
+
+        let observe_legacy_path = dir.path().join("observe.json");
+        fs::write(&observe_legacy_path, r#"{"profile":"observe"}"#).unwrap();
+        let loaded_observe = HyperConfig::load_from(&observe_legacy_path);
+        assert!(!loaded_observe.enable_mcp_edit);
+
+        let explicit_false_path = dir.path().join("explicit_false.json");
+        fs::write(
+            &explicit_false_path,
+            r#"{"profile":"balanced","enable_mcp_edit":false}"#,
+        )
+        .unwrap();
+        let loaded_explicit_false = HyperConfig::load_from(&explicit_false_path);
+        assert!(!loaded_explicit_false.enable_mcp_edit);
     }
 }
