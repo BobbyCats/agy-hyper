@@ -18,14 +18,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run unit & security chaos tests
         run: cargo test --workspace --all-targets
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Check sidecar syntax, i18n parity & inline HTML compilation
         shell: bash
         run: |
           node --check plugin/sidecars/hyper_deck/main.mjs
+          node --check plugin/sidecars/hyper_deck/burn-pets.mjs
+          node --check plugin/sidecars/hyper_deck/live-quota.mjs
+          node --check plugin/sidecars/hyper_deck/share-files.mjs
           node --check plugin/sidecars/hyper_deck/app.js
           node --check plugin/sidecars/hyper_deck/modules/api.js
           node --check plugin/sidecars/hyper_deck/modules/charts.js
           node --check plugin/sidecars/hyper_deck/modules/render.js
+          node --test plugin/sidecars/hyper_deck/tests/*.test.mjs
           node -e '
             const fs = require("node:fs");
             const vm = require("node:vm");
