@@ -7,28 +7,17 @@
     "daemon_fallback": "本地回退 · {{rtt}}ms",
     "session_latest": "当前活跃会话"
   },
-  "mode": {
-    "simple": "简洁",
-    "sessions": "会话",
-    "pro": "极客"
-  },
   "tabs": {
-    "waterfall": "耗时瀑布",
-    "context": "上下文轨迹",
-    "usage": "用量账本",
-    "engine": "引擎与缓存",
-    "security": "回滚与审计"
+    "usage": "用量账本"
   },
   "kpi": {
     "context": "记忆占用",
     "turn_p50": "单轮 P50",
     "cache_hit": "缓存命中",
-    "engine_rtt": "引擎响应",
     "est_saved": "Hyper 调用",
     "est_saved_hint": "实测 {{calls}} 次 Hyper MCP 工具调用 · {{wal}} 个 WAL 撤回点",
     "p90_turn": "P90 长尾",
     "paired_tps": "配对 TPS",
-    "hyper_share": "Hyper 占比",
     "llm_p50": "模型 P50"
   },
   "hero": {
@@ -38,7 +27,6 @@
     "tab_saved": "Hyper 引擎接管占比",
     "row_context": "当前上下文水位",
     "row_cache": "缓存读取 / 新增输入",
-    "row_engine": "Rust 守护引擎",
     "row_watermark": "模型警戒基线",
     "row_mem_cache": "内存索引命中（AST）",
     "watermark_basis": "直接读取 Antigravity 真实 input+cache token。{{yellow}}k 黄线位于 {{cliff}}k 阶梯价与大图悬崖前哨，{{red}}k 红线拦截长上下文衰减与超时高发区（200k 模型自动按 140k/175k 适配）。",
@@ -122,11 +110,9 @@
     "cache_step_vs_session": "本步命中 {{step}}% · 会话累计 {{avg}}%",
     "series_cached": "缓存命中",
     "series_fresh": "新增输入",
-    "series_hit_rate": "缓存命中率",
-    "empty_chart": "当前会话还没有可绘制的工具回合。"
+    "series_hit_rate": "缓存命中率"
   },
   "shield": {
-    "heading": "安全模式与一键撤回",
     "zero_trust": "零信任沙箱",
     "observe_title": "纯观测",
     "observe_desc": "零侵入仪表盘",
@@ -139,7 +125,6 @@
     "jail": "工作区牢笼",
     "secret": "密钥屏蔽盾",
     "noshell": "禁用 Shell",
-    "undo_heading": "最近 AI 改过的文件",
     "diff_btn": "看改动",
     "diff_hide": "收起",
     "diff_loading": "正在加载行级 Diff…",
@@ -167,15 +152,10 @@
     "tooltip_turn": "第 T{{turn}} 轮",
     "tooltip_llm": "模型推理",
     "tooltip_tool": "工具耗时",
-    "tooltip_out": "输出",
-    "empty": "当前会话暂无可精确归因的工具回合。"
+    "tooltip_out": "输出"
   },
   "context_pro": {
     "heading": "上下文膨胀曲线与缓存命中率",
-    "tokens_axis": "Token (k)",
-    "hit_axis": "命中率 %",
-    "yellow_line": "180k 黄线",
-    "red_line": "280k 红线",
     "xray_heading": "上下文透视（本轮窗口构成）",
     "xray_first_edit": "首次改动 @ {{ctx}}",
     "xray_pre_edit_delta": "首改净增 +{{delta}}",
@@ -271,11 +251,6 @@
     "toast_fx_ok": "实时汇率已更新（{{detail}}）",
     "toast_fx_err": "汇率同步失败：{{err}}",
     "audit_heading": "本地消耗审计",
-    "export_png": "导出 PNG 战报",
-    "export_svg": "SVG",
-    "exporting_card": "生成中…",
-    "toast_audit_png_ok": "已导出 2x 高清 PNG 诊断战报卡",
-    "toast_audit_ok": "已导出可分享 SVG 诊断战报卡",
     "toast_audit_err": "导出失败：{{err}}",
     "audit_first_edit": "首改前 P50：{{ctx}}",
     "audit_pre_edit_delta": "首改前净增 P50：+{{delta}}",
@@ -299,14 +274,10 @@
     "split_kind_switch": "切模型",
     "split_kind_subagent": "子代理",
     "share_card_title": "脱敏分享体检卡",
-    "share_export_png": "导出脱敏 PNG",
-    "share_export_svg": "SVG",
     "share_preview": "预览",
     "share_preview_hide": "收起",
     "share_preview_loading": "正在本地生成脱敏卡片…",
     "share_privacy_note": "100% 本地脱敏生成 — 自动剥离本机路径、仓库名、用户名与会话 UUID。",
-    "toast_share_png_ok": "已导出脱敏 2x PNG 分享卡（零路径 / 零 UUID）",
-    "toast_share_svg_ok": "已导出脱敏 SVG 分享卡（零路径 / 零 UUID）",
     "audit_details": "详情 ▾",
     "audit_hide": "收起详情 ▴",
     "audit_summary_ttl": "缓存断崖 {{seconds}} 秒",
@@ -369,7 +340,6 @@
     "state_unread": "未读完成",
     "state_running": "运行中",
     "state_idle": "近期活跃",
-    "jump_btn": "直达",
     "sync_titles_tip": "一键规范未格式化的窗口标题",
     "sync_titles_toast": "已扫描并排入 {{count}} 个默认标题窗口自动改名",
     "sound_on_tip": "提示音已开启（点击静音）",
@@ -413,8 +383,6 @@
     "sync_titles_tip": "一键规范未格式化的窗口标题",
     "sound_on_tip": "完成与待确认提示音：已开启",
     "sound_off_tip": "完成与待确认提示音：已静音",
-    "open_agy": "切回主窗",
-    "open_agy_tip": "激活 Antigravity 主窗口",
     "row_agy_tip": "点击直接跳转至该会话（按住 ⌥ 点击右侧分屏打开）",
     "row_codex_tip": "点击在 Codex 中打开该会话",
     "split_hint": "按住 ⌥ 点击可右侧分屏直达",
@@ -434,9 +402,7 @@
     "alert_more": "另有 {{count}} 条",
     "pet_patrol": "桌面巡游",
     "pet_demo": "动作演示",
-    "pet_open_deck": "打开 Hyper Deck",
-    "pet_left": "向左跑",
-    "pet_right": "向右跑"
+    "pet_open_deck": "打开 Hyper Deck"
   },
   "alerts": {
     "orchestrator_badge": "编排模式",
@@ -513,8 +479,6 @@
     "attribution": "潜在浪费 · 近 24 小时更新的会话",
     "attribution_ranges": "未命中浪费信号 {{productive}} · 命中浪费信号 {{flagged}}",
     "attribution_detail": "共 {{turns}} 轮 · 冷缓存 {{cold}} · 切模 {{switches}} · 盲读 {{blind}}。同一轮可能命中多项。",
-    "pet_beta": "烧钱桌宠 · Beta 预览",
-    "pet_skins": "皮肤包目录",
     "pet_on": "烧钱桌宠已开启",
     "pet_off": "烧钱桌宠已关闭",
     "pet_failed": "无法保存桌宠设置。",

@@ -7,28 +7,17 @@
     "daemon_fallback": "ローカル · {{rtt}}ms",
     "session_latest": "現在のセッション"
   },
-  "mode": {
-    "simple": "シンプル",
-    "sessions": "セッション",
-    "pro": "プロ"
-  },
   "tabs": {
-    "waterfall": "ウォーターフォール",
-    "context": "コンテキスト",
-    "usage": "使用量",
-    "engine": "エンジン",
-    "security": "WAL・監査"
+    "usage": "使用量"
   },
   "kpi": {
     "context": "コンテキスト",
     "turn_p50": "ターン P50",
     "cache_hit": "キャッシュ率",
-    "engine_rtt": "エンジン RTT",
     "est_saved": "Hyper 呼出",
     "est_saved_hint": "実測 {{calls}} 回の Hyper MCP 呼び出し · {{wal}} 件の WAL チェックポイント",
     "p90_turn": "P90 遅延",
     "paired_tps": "実効 TPS",
-    "hyper_share": "Hyper 比率",
     "llm_p50": "LLM P50"
   },
   "hero": {
@@ -38,7 +27,6 @@
     "tab_saved": "Hyper ツール採用推移",
     "row_context": "コンテキスト使用量",
     "row_cache": "キャッシュ / 新規入力",
-    "row_engine": "Rust デーモン",
     "row_watermark": "モデル警戒基準",
     "row_mem_cache": "メモリキャッシュ（AST）",
     "watermark_basis": "Antigravity ログの実測 input+cache トークンを参照。黄線 {{yellow}}k は {{cliff}}k 課金・遅延段差の手前、赤線 {{red}}k は長文劣化・タイムアウト域を防護（200k モデルは自動調整）。",
@@ -122,11 +110,9 @@
     "cache_step_vs_session": "最新ターン: {{step}}% · セッション平均: {{avg}}%",
     "series_cached": "キャッシュ",
     "series_fresh": "新規入力",
-    "series_hit_rate": "キャッシュ率",
-    "empty_chart": "このセッションの記録ターンがまだありません。"
+    "series_hit_rate": "キャッシュ率"
   },
   "shield": {
-    "heading": "保護モードとワンクリック復元",
     "zero_trust": "ゼロトラスト",
     "observe_title": "観測のみ",
     "observe_desc": "完全非侵入",
@@ -139,7 +125,6 @@
     "jail": "ワークスペース隔離",
     "secret": "機密ファイル保護",
     "noshell": "Shell 実行禁止",
-    "undo_heading": "最近の AI ファイル変更",
     "diff_btn": "差分",
     "diff_hide": "閉じる",
     "diff_loading": "Unified Diff を読込中…",
@@ -167,15 +152,10 @@
     "tooltip_turn": "ターン T{{turn}}",
     "tooltip_llm": "LLM",
     "tooltip_tool": "ツール",
-    "tooltip_out": "出力",
-    "empty": "計測可能なツールターンがまだありません。"
+    "tooltip_out": "出力"
   },
   "context_pro": {
     "heading": "トークン推移とキャッシュ効率",
-    "tokens_axis": "トークン (k)",
-    "hit_axis": "キャッシュ %",
-    "yellow_line": "180k 警戒",
-    "red_line": "280k 上限",
     "xray_heading": "コンテキスト内訳（X-Ray）",
     "xray_first_edit": "初回編集 @ {{ctx}}",
     "xray_pre_edit_delta": "編集前増分 +{{delta}}",
@@ -271,11 +251,6 @@
     "toast_fx_ok": "最新為替を反映しました（{{detail}}）",
     "toast_fx_err": "為替同期失敗: {{err}}",
     "audit_heading": "ローカル消費監査",
-    "export_png": "PNG 出力",
-    "export_svg": "SVG",
-    "exporting_card": "出力中…",
-    "toast_audit_png_ok": "共有用 2x PNG 診断カードを出力しました",
-    "toast_audit_ok": "共有用 SVG 診断カードを出力しました",
     "toast_audit_err": "出力失敗: {{err}}",
     "audit_first_edit": "初回編集 P50: {{ctx}}",
     "audit_pre_edit_delta": "編集前増分 P50: +{{delta}}",
@@ -299,14 +274,10 @@
     "split_kind_switch": "切替",
     "split_kind_subagent": "サブ",
     "share_card_title": "匿名化シェアカード",
-    "share_export_png": "匿名 PNG 出力",
-    "share_export_svg": "SVG",
     "share_preview": "プレビュー",
     "share_preview_hide": "閉じる",
     "share_preview_loading": "匿名カードを生成中…",
     "share_privacy_note": "100% ローカル匿名化 — パス・リポジトリ名・ユーザー名・セッション UUID を完全除去。",
-    "toast_share_png_ok": "匿名化 2x PNG シェアカードを出力しました（パス・UUID 除去済）",
-    "toast_share_svg_ok": "匿名化 SVG シェアカードを出力しました（パス・UUID 除去済）",
     "audit_details": "詳細 ▾",
     "audit_hide": "詳細を隠す ▴",
     "audit_summary_ttl": "キャッシュ失効 {{seconds}} 秒",
@@ -369,7 +340,6 @@
     "state_unread": "未読完了",
     "state_running": "稼働中",
     "state_idle": "最近",
-    "jump_btn": "移動",
     "sync_titles_tip": "未整形のウィンドウタイトルを一括整理",
     "sync_titles_toast": "{{count}} 件の未整形タイトルを自動命名キューに追加しました",
     "sound_on_tip": "通知音 ON（クリックで消音）",
@@ -413,8 +383,6 @@
     "sync_titles_tip": "未整形のウィンドウタイトルを一括整理",
     "sound_on_tip": "通知サウンド: ON",
     "sound_off_tip": "通知サウンド: 消音中",
-    "open_agy": "AGY を開く",
-    "open_agy_tip": "Antigravity を前面に表示",
     "row_agy_tip": "クリックでジャンプ（⌥+クリックで右分割）",
     "row_codex_tip": "クリックで Codex スレッドを開く",
     "split_hint": "⌥+クリックで右側に分割表示",
@@ -434,9 +402,7 @@
     "alert_more": "他 {{count}} 件",
     "pet_patrol": "デスクトップ巡回",
     "pet_demo": "アクションを試す",
-    "pet_open_deck": "Hyper Deck を開く",
-    "pet_left": "左へ走る",
-    "pet_right": "右へ走る"
+    "pet_open_deck": "Hyper Deck を開く"
   },
   "alerts": {
     "orchestrator_badge": "オーケストレータ",
@@ -513,8 +479,6 @@
     "attribution": "潜在的な無駄 · 過去 24 時間に更新されたセッション",
     "attribution_ranges": "シグナルなし {{productive}} · シグナルあり {{flagged}}",
     "attribution_detail": "全 {{turns}} ターン · コールドキャッシュ {{cold}} · モデル切替 {{switches}} · 一括読み取り {{blind}}。重複を含む場合があります。",
-    "pet_beta": "消費ペット · ベータプレビュー",
-    "pet_skins": "スキンパックの保存先",
     "pet_on": "消費ペット オン",
     "pet_off": "消費ペット オフ",
     "pet_failed": "消費ペットの設定を保存できませんでした。",

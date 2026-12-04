@@ -7,28 +7,17 @@
     "daemon_fallback": "Fallback · {{rtt}}ms",
     "session_latest": "Active session"
   },
-  "mode": {
-    "simple": "Simple",
-    "sessions": "Sessions",
-    "pro": "Pro"
-  },
   "tabs": {
-    "waterfall": "Waterfall",
-    "context": "Context",
-    "usage": "Usage",
-    "engine": "Engine",
-    "security": "WAL & Audit"
+    "usage": "Usage"
   },
   "kpi": {
     "context": "Context",
     "turn_p50": "Turn P50",
     "cache_hit": "Cache Hit",
-    "engine_rtt": "Engine RTT",
     "est_saved": "Hyper Calls",
     "est_saved_hint": "{{calls}} measured Hyper MCP tool call(s) · {{wal}} WAL checkpoint(s)",
     "p90_turn": "P90 Turn",
     "paired_tps": "Paired TPS",
-    "hyper_share": "Hyper Tools",
     "llm_p50": "LLM P50"
   },
   "hero": {
@@ -38,7 +27,6 @@
     "tab_saved": "Hyper Native vs Standard Turns",
     "row_context": "Context window",
     "row_cache": "Cached / Uncached",
-    "row_engine": "Rust daemon",
     "row_watermark": "Model guardlines",
     "row_mem_cache": "Memory cache (AST)",
     "watermark_basis": "Live input+cache tokens from Antigravity logs. Yellow {{yellow}}k precedes the {{cliff}}k 2x pricing & latency cliff; Red {{red}}k flags long-session attention decay (auto-clamped for 200k models).",
@@ -122,11 +110,9 @@
     "cache_step_vs_session": "Latest turn: {{step}}% · Session avg: {{avg}}%",
     "series_cached": "Cached",
     "series_fresh": "Uncached",
-    "series_hit_rate": "Cache Hit %",
-    "empty_chart": "No turns recorded in this session yet."
+    "series_hit_rate": "Cache Hit %"
   },
   "shield": {
-    "heading": "Safety Mode & Instant Undo",
     "zero_trust": "Zero-Trust",
     "observe_title": "Observe",
     "observe_desc": "Cockpit only",
@@ -139,7 +125,6 @@
     "jail": "Workspace Jail",
     "secret": "Secret Shield",
     "noshell": "No Shell Exec",
-    "undo_heading": "Recent AI File Edits",
     "diff_btn": "Diff",
     "diff_hide": "Hide",
     "diff_loading": "Loading unified diff…",
@@ -167,15 +152,10 @@
     "tooltip_turn": "Turn T{{turn}}",
     "tooltip_llm": "LLM",
     "tooltip_tool": "Tools",
-    "tooltip_out": "Output",
-    "empty": "No measurable tool turns in this session yet."
+    "tooltip_out": "Output"
   },
   "context_pro": {
     "heading": "Context Growth & Cache Hit Efficiency",
-    "tokens_axis": "Tokens (k)",
-    "hit_axis": "Cache %",
-    "yellow_line": "180k Guard",
-    "red_line": "280k Redline",
     "xray_heading": "Context X-Ray (Post-Compact Composition)",
     "xray_first_edit": "1st Edit @ {{ctx}}",
     "xray_pre_edit_delta": "Pre-edit Δ +{{delta}}",
@@ -271,11 +251,6 @@
     "toast_fx_ok": "Live FX updated ({{detail}})",
     "toast_fx_err": "FX sync failed: {{err}}",
     "audit_heading": "Local Burn Audit",
-    "export_png": "Export PNG",
-    "export_svg": "SVG",
-    "exporting_card": "Exporting…",
-    "toast_audit_png_ok": "Exported shareable 2x PNG audit card",
-    "toast_audit_ok": "Exported shareable SVG audit card",
     "toast_audit_err": "Export failed: {{err}}",
     "audit_first_edit": "1st Edit P50: {{ctx}}",
     "audit_pre_edit_delta": "Pre-edit Δ P50: +{{delta}}",
@@ -299,14 +274,10 @@
     "split_kind_switch": "SWITCH",
     "split_kind_subagent": "SUBAGENT",
     "share_card_title": "Anonymized Share Card",
-    "share_export_png": "Export Share PNG",
-    "share_export_svg": "SVG",
     "share_preview": "Preview",
     "share_preview_hide": "Hide",
     "share_preview_loading": "Rendering redacted card…",
     "share_privacy_note": "100% local & redacted — strips paths, repo names, usernames, and session UUIDs.",
-    "toast_share_png_ok": "Exported redacted 2x PNG share card (zero paths/UUIDs)",
-    "toast_share_svg_ok": "Exported redacted SVG share card (zero paths/UUIDs)",
     "audit_details": "Details ▾",
     "audit_hide": "Hide details ▴",
     "audit_summary_ttl": "Cache cliff {{seconds}}s",
@@ -369,7 +340,6 @@
     "state_unread": "Done · Unread",
     "state_running": "Running",
     "state_idle": "Recent",
-    "jump_btn": "Jump",
     "sync_titles_tip": "Sync unformatted window titles",
     "sync_titles_toast": "Queued {{count}} default-titled window(s) for smart naming",
     "sound_on_tip": "Earcon chimes ON (click to mute)",
@@ -413,8 +383,6 @@
     "sync_titles_tip": "Sync unformatted window titles",
     "sound_on_tip": "Completion & gate chimes: ON",
     "sound_off_tip": "Completion & gate chimes: Muted",
-    "open_agy": "Open AGY",
-    "open_agy_tip": "Bring Antigravity to front",
     "row_agy_tip": "Click to jump to conversation (⌥+Click splits right)",
     "row_codex_tip": "Click to open thread in Codex",
     "split_hint": "⌥+Click splits right in Antigravity",
@@ -434,9 +402,7 @@
     "alert_more": "+{{count}} more",
     "pet_patrol": "Desktop patrol",
     "pet_demo": "Preview actions",
-    "pet_open_deck": "Open Hyper Deck",
-    "pet_left": "Run left",
-    "pet_right": "Run right"
+    "pet_open_deck": "Open Hyper Deck"
   },
   "alerts": {
     "orchestrator_badge": "Orchestrator",
@@ -513,8 +479,6 @@
     "attribution": "Potential waste · sessions updated in the last 24h",
     "attribution_ranges": "Unflagged turns {{productive}} · flagged turns {{flagged}}",
     "attribution_detail": "{{turns}} turns · {{cold}} cold cache · {{switches}} model switches · {{blind}} broad reads. Signals may overlap.",
-    "pet_beta": "Burn pet · Beta preview",
-    "pet_skins": "Skin pack directory",
     "pet_on": "Burn pet on",
     "pet_off": "Burn pet off",
     "pet_failed": "Burn pet preference could not be saved.",

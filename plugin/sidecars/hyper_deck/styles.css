@@ -251,7 +251,7 @@ button:focus-visible, input:focus-visible {
   flex-shrink: 0;
 }
 
-.lang-switch, .mode-switch {
+.lang-switch {
   display: inline-flex;
   background: var(--field);
   border: 1px solid var(--line);
@@ -2625,8 +2625,17 @@ button:focus-visible, input:focus-visible {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
   width: 100%;
+  padding: 3px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 9px;
 }
-.deck-tabs .mode-btn { min-width: 0; padding-block: 7px; }
+.deck-tabs .mode-btn {
+  min-width: 0;
+  padding-block: 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
 .live-controls, .share-receipt {
   display: flex;
   align-items: center;
@@ -2655,17 +2664,6 @@ button:focus-visible, input:focus-visible {
 .share-receipt { margin-top: 8px; }
 .tx-preflight { overflow-wrap: anywhere; }
 .tx-preflight ul { padding-inline-start: 1.2rem; }
-
-.deck-tabs.mode-switch {
-  padding: 3px;
-  background: var(--field);
-  border: 1px solid var(--line);
-  border-radius: 9px;
-}
-.deck-tabs .mode-btn {
-  border: 1px solid transparent;
-  border-radius: 6px;
-}
 .deck-tabs .mode-btn.active {
   color: var(--fg);
   border-color: var(--line);
