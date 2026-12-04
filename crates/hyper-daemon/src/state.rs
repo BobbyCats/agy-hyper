@@ -490,9 +490,11 @@ impl DaemonState {
         }
         let trimmed = workspace.trim();
         let ws_raw = Path::new(trimmed);
-        let ws_canon = (!trimmed.is_empty())
-            .then(|| canonical_or_raw(ws_raw))
-            .unwrap_or_else(|| ws_raw.to_path_buf());
+        let ws_canon = if !trimmed.is_empty() {
+            canonical_or_raw(ws_raw)
+        } else {
+            ws_raw.to_path_buf()
+        };
 
         for raw_p in paths {
             let clean = raw_p.trim();

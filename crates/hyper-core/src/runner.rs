@@ -677,8 +677,10 @@ mod tests {
     fn blocks_arbitrary_shell_and_inline_eval() {
         let dir = tempdir().unwrap();
         let jail = WorkspaceJail::new(dir.path(), false, true).unwrap();
-        let mut cfg = HyperConfig::default();
-        cfg.allow_custom_argv_checks = true;
+        let cfg = HyperConfig {
+            allow_custom_argv_checks: true,
+            ..Default::default()
+        };
 
         let err1 = run_check(
             &jail,
@@ -752,8 +754,10 @@ mod tests {
         let script = dir.path().join("slow.mjs");
         fs::write(&script, "setTimeout(() => console.log('done'), 30000);\n").unwrap();
         let jail = WorkspaceJail::new(dir.path(), false, true).unwrap();
-        let mut cfg = HyperConfig::default();
-        cfg.allow_custom_argv_checks = true;
+        let cfg = HyperConfig {
+            allow_custom_argv_checks: true,
+            ..Default::default()
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_bg = cancel.clone();
         std::thread::spawn(move || {
@@ -786,8 +790,10 @@ mod tests {
         let script = dir.path().join("hang.mjs");
         fs::write(&script, "console.log('boot'); setTimeout(() => {}, 30000);\n").unwrap();
         let jail = WorkspaceJail::new(dir.path(), false, true).unwrap();
-        let mut cfg = HyperConfig::default();
-        cfg.allow_custom_argv_checks = true;
+        let cfg = HyperConfig {
+            allow_custom_argv_checks: true,
+            ..Default::default()
+        };
 
         let res = run_check(
             &jail,
@@ -819,8 +825,10 @@ mod tests {
         )
         .unwrap();
         let jail = WorkspaceJail::new(dir.path(), false, true).unwrap();
-        let mut cfg = HyperConfig::default();
-        cfg.allow_custom_argv_checks = true;
+        let cfg = HyperConfig {
+            allow_custom_argv_checks: true,
+            ..Default::default()
+        };
 
         let res = run_check(
             &jail,
