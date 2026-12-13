@@ -2032,7 +2032,6 @@ fn write_output_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_audit_hygiene(workspace: Option<PathBuf>, as_json: bool) -> Result<()> {
     let ws = match workspace {
         Some(p) => p,
@@ -2093,6 +2092,7 @@ fn handle_audit_hygiene(workspace: Option<PathBuf>, as_json: bool) -> Result<()>
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_audit(
     days: u32,
     sessions: usize,

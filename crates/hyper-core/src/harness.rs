@@ -74,7 +74,7 @@ fn collect_recent_files(root: &Path, ext: &str, max_depth: usize, limit: usize) 
             }
         }
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|b| std::cmp::Reverse(b.1));
     files.truncate(limit);
     files
 }

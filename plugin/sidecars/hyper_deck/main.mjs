@@ -22,6 +22,8 @@ const STATIC_FILES = {
   '/app.js': ['app.js', 'application/javascript; charset=utf-8'],
   '/modules/api.js': ['modules/api.js', 'application/javascript; charset=utf-8'],
   '/modules/charts.js': ['modules/charts.js', 'application/javascript; charset=utf-8'],
+  '/modules/render-burn.js': ['modules/render-burn.js', 'application/javascript; charset=utf-8'],
+  '/modules/render-radar.js': ['modules/render-radar.js', 'application/javascript; charset=utf-8'],
   '/modules/render.js': ['modules/render.js', 'application/javascript; charset=utf-8'],
   '/echarts-core.min.js': ['vendor/echarts-core.min.js', 'application/javascript; charset=utf-8'],
   '/i18next.min.js': ['vendor/i18next.min.js', 'application/javascript; charset=utf-8'],
@@ -77,6 +79,8 @@ function writeSidecarPid() {
 const APP_SCRIPTS = [
   'modules/api.js',
   'modules/charts.js',
+  'modules/render-burn.js',
+  'modules/render-radar.js',
   'modules/render.js',
   'app.js',
 ];

@@ -362,11 +362,13 @@ function extractBraceBlock(src, startIdx) {
 }
 
 function extractEmittedQuotaAlertCodes() {
-  const statePath = path.join(REPO_ROOT, "crates", "hyper-daemon", "src", "state.rs");
+  const alertsPath = path.join(REPO_ROOT, "crates", "hyper-daemon", "src", "state", "alerts.rs");
+  const legacyPath = path.join(REPO_ROOT, "crates", "hyper-daemon", "src", "state.rs");
+  const statePath = fs.existsSync(alertsPath) ? alertsPath : legacyPath;
   const src = fs.readFileSync(statePath, "utf8");
   const fnMatch = /pub\s+fn\s+evaluate_live_quota_alerts\s*\(/.exec(src);
   if (!fnMatch) {
-    fail("alert-ssot", "Could not locate evaluate_live_quota_alerts in crates/hyper-daemon/src/state.rs");
+    fail("alert-ssot", `Could not locate evaluate_live_quota_alerts in ${rel(statePath)}`);
     return new Set();
   }
   const arrowIdx = src.indexOf("->", fnMatch.index);
@@ -434,7 +436,10 @@ function checkSidecarLocales(emittedAlertCodes) {
   const corpusByFile = new Map(refFiles.map((f) => [rel(f), fs.readFileSync(f, "utf8")]));
   const fullCorpus = [...corpusByFile.values()].join("\n");
 
-  const renderSrc = corpusByFile.get(path.join("plugin", "sidecars", "hyper_deck", "modules", "render.js")) || "";
+  const renderSrc = [...corpusByFile.entries()]
+    .filter(([k]) => /modules[\\/]render.*\.js$/.test(k))
+    .map(([, v]) => v)
+    .join("\n");
   const appSrc = corpusByFile.get(path.join("plugin", "sidecars", "hyper_deck", "app.js")) || "";
   const liveQuotaSrc = corpusByFile.get(path.join("plugin", "sidecars", "hyper_deck", "live-quota.mjs")) || "";
   const swiftSrc = corpusByFile.get(path.join("macos", "AGYHyperBar", "main.swift")) || "";
