@@ -127,6 +127,12 @@ enum Commands {
         /// Output raw JSON
         #[arg(long)]
         json: bool,
+        /// Audit Turn-1 fixed context tax across rules, skills, MCP servers, and hooks
+        #[arg(long)]
+        hygiene: bool,
+        /// Target workspace path for --hygiene (defaults to current directory)
+        #[arg(long)]
+        workspace: Option<PathBuf>,
     },
     /// Render a <2ms native statusline or plain-text terminal title for Antigravity CLI
     Statusline {
@@ -483,19 +489,27 @@ fn run_cli(cli: Cli) -> Result<()> {
             theme,
             tz_offset_mins,
             json,
-        } => handle_audit(
-            days,
-            sessions,
-            png,
-            svg,
-            share,
-            share_svg,
-            share_png,
-            &share_lang,
-            &theme,
-            tz_offset_mins,
-            json,
-        ),
+            hygiene,
+            workspace,
+        } => {
+            if hygiene {
+                handle_audit_hygiene(workspace, json)
+            } else {
+                handle_audit(
+                    days,
+                    sessions,
+                    png,
+                    svg,
+                    share,
+                    share_svg,
+                    share_png,
+                    &share_lang,
+                    &theme,
+                    tz_offset_mins,
+                    json,
+                )
+            }
+        }
         Commands::Statusline {
             format,
             title,
@@ -722,6 +736,8 @@ struct DoctorReport {
     warn_count: usize,
     info_count: usize,
     checks: Vec<DoctorCheckItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hygiene: Option<hyper_core::hygiene::HygieneReport>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1520,7 +1536,30 @@ fn handle_doctor(with_net: bool, as_json: bool) -> Result<()> {
         detail: rel_detail,
     });
 
-    // 11. Optional --net Stream & Dual-Stack Probe
+    // 11. Context Hygiene Summary
+    let hygiene_rep = hyper_core::hygiene::run_hygiene_audit(&cwd);
+    let hygiene_status = match hygiene_rep.severity.as_str() {
+        "bloated" => "warn",
+        "watch" => "info",
+        _ => "ok",
+    };
+    checks.push(DoctorCheckItem {
+        id: "context_hygiene".into(),
+        status: hygiene_status.into(),
+        label: "Context Hygiene".into(),
+        detail: format!(
+            "{} (~{} est. fixed tok · {} rules, {} skills, {} MCP, {} hooks, {} dup skills)",
+            hygiene_rep.severity,
+            hygiene_rep.total_fixed_est_tokens,
+            hygiene_rep.rules.count,
+            hygiene_rep.skills.count,
+            hygiene_rep.mcp_servers,
+            hygiene_rep.active_hooks,
+            hygiene_rep.duplicate_skills.len()
+        ),
+    });
+
+    // 12. Optional --net Stream & Dual-Stack Probe
     if with_net {
         let ipv4 = run_curl_net_probe(true);
         let auto_stack = run_curl_net_probe(false);
@@ -1543,6 +1582,7 @@ fn handle_doctor(with_net: bool, as_json: bool) -> Result<()> {
         warn_count,
         info_count,
         checks,
+        hygiene: Some(hygiene_rep),
     };
 
     if as_json {
@@ -1961,6 +2001,66 @@ fn write_output_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn handle_audit_hygiene(workspace: Option<PathBuf>, as_json: bool) -> Result<()> {
+    let ws = match workspace {
+        Some(p) => p,
+        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    let report = hyper_core::hygiene::run_hygiene_audit(&ws);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!(
+        "\n🧹 AGY HYPER CONTEXT HYGIENE · {} [{}]",
+        report.workspace,
+        report.severity.to_uppercase()
+    );
+    println!("─────────────────────────────────────────────────────────────────");
+    println!(
+        "  Fixed Turn-1 Tax : ~{} est. tokens (Rules: {} / ~{} tok · Skills: {} / ~{} tok · MCP: {} · Hooks: {})",
+        report.total_fixed_est_tokens,
+        report.rules.count,
+        report.rules.est_tokens,
+        report.skills.count,
+        report.skills.est_tokens,
+        report.mcp_servers,
+        report.active_hooks
+    );
+    if let Some(p50) = report.empirical_turn1_p50_tokens {
+        println!("  Empirical Turn-1 : {}k tokens P50 (recent transcripts)", p50 / 1000);
+    }
+    if !report.duplicate_skills.is_empty() {
+        println!("  Duplicate Skills : {}", report.duplicate_skills.join(", "));
+    }
+    if !report.top_offenders.is_empty() {
+        println!("\n  Top Context Contributors:");
+        for item in report.top_offenders.iter().take(8) {
+            let warn_tag = if item.warnings.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", item.warnings.join(", "))
+            };
+            println!(
+                "    - [{:<5}] {:<44} ~{:>5} tok ({}L){}",
+                item.kind, item.path, item.est_tokens, item.lines, warn_tag
+            );
+        }
+    }
+    println!("\n  Findings:");
+    for f in &report.findings {
+        println!("    • {}", f);
+    }
+    if !report.recommendations.is_empty() {
+        println!("\n  Recommendations:");
+        for r in &report.recommendations {
+            println!("    → {}", r);
+        }
+    }
+    println!();
+    Ok(())
+}
+
 fn handle_audit(
     days: u32,
     sessions: usize,
@@ -2542,6 +2642,28 @@ mod tests {
                 assert_eq!(share, Some(PathBuf::from("custom-badge.svg")));
                 assert_eq!(share_svg, Some(PathBuf::from("badge.svg")));
                 assert_eq!(share_png, Some(PathBuf::from("badge.png")));
+            }
+            _ => panic!("expected Audit command"),
+        }
+        let cli3 = Cli::try_parse_from([
+            "agy-hyper",
+            "audit",
+            "--hygiene",
+            "--workspace",
+            "/tmp/ws",
+            "--json",
+        ])
+        .unwrap();
+        match cli3.command {
+            Commands::Audit {
+                hygiene,
+                workspace,
+                json,
+                ..
+            } => {
+                assert!(hygiene);
+                assert_eq!(workspace, Some(PathBuf::from("/tmp/ws")));
+                assert!(json);
             }
             _ => panic!("expected Audit command"),
         }
