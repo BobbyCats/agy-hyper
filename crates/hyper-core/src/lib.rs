@@ -5,6 +5,7 @@ pub mod config;
 pub mod context_pack;
 pub mod diag;
 pub mod git;
+pub mod harness;
 pub mod hygiene;
 pub mod jail;
 pub mod json_util;

@@ -222,6 +222,7 @@ enum Commands {
         #[arg(long, default_value = "")]
         query: String,
         #[arg(long, default_value = "all")]
+        /// Filter client: all | agy | codex | claude | opencode
         client: String,
         #[arg(long, default_value = "")]
         group: String,

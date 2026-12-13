@@ -615,7 +615,10 @@ fn resolve_identity_from_title_prefix(
     None
 }
 
-fn apply_identity_labels(identity: &ResolvedIdentity, fallback_ws: &str) -> (String, String) {
+pub(crate) fn apply_identity_labels(
+    identity: &ResolvedIdentity,
+    fallback_ws: &str,
+) -> (String, String) {
     let group = identity
         .group
         .clone()
@@ -965,6 +968,14 @@ pub fn build_session_radar_with_paths(
                 }
             }
         }
+    }
+
+    for adapter in crate::harness::default_external_adapters() {
+        let remaining = scan_budget.saturating_sub(t0.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        all_candidates.extend(adapter.scan_radar(now_ms, home_dir, registry, remaining));
     }
 
     let mut waiting_count = 0usize;

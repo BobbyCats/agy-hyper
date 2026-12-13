@@ -8,7 +8,7 @@ use crate::sqlite_util::run_sqlite_readonly_tsv;
 use crate::transcript::parse_iso8601_epoch_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -98,6 +98,8 @@ pub struct SessionSearchResponse {
     pub total_matches: usize,
     pub agy_matches: usize,
     pub codex_matches: usize,
+    #[serde(default)]
+    pub external_matches: BTreeMap<String, usize>,
     pub elapsed_ms: f64,
     pub groups: Vec<SessionGroupFacet>,
     pub sessions: Vec<UnifiedSessionItem>,
@@ -407,6 +409,8 @@ pub fn search_sessions_with_paths(
     let client_norm = match req.client.trim().to_ascii_lowercase().as_str() {
         "agy" | "antigravity" => "agy",
         "codex" => "codex",
+        "claude" | "claude-code" => "claude",
+        "opencode" => "opencode",
         _ => "all",
     };
     let sort_norm = match req.sort.trim().to_ascii_lowercase().as_str() {
@@ -455,6 +459,14 @@ pub fn search_sessions_with_paths(
         }
     }
 
+    let now_ms = now_epoch_ms_u64();
+    let external_adapters = crate::harness::default_external_adapters();
+    for adapter in &external_adapters {
+        if client_norm == "all" || client_norm == adapter.id() {
+            raw_items.extend(adapter.search_sessions(req, &terms, now_ms, home_dir, registry));
+        }
+    }
+
     // Apply time-window filter (`days > 0`) BEFORE computing group facets so pill counts stay accurate.
     if req.days > 0 {
         let cutoff_ms =
@@ -494,6 +506,12 @@ pub fn search_sessions_with_paths(
 
     let agy_matches = raw_items.iter().filter(|i| i.client == "agy").count();
     let codex_matches = raw_items.iter().filter(|i| i.client == "codex").count();
+    let mut external_matches: BTreeMap<String, usize> = BTreeMap::new();
+    for it in &raw_items {
+        if it.client != "agy" && it.client != "codex" {
+            *external_matches.entry(it.client.clone()).or_insert(0) += 1;
+        }
+    }
     let total_matches = raw_items.len();
 
     if sort_norm == "created" {
@@ -529,6 +547,7 @@ pub fn search_sessions_with_paths(
         total_matches,
         agy_matches,
         codex_matches,
+        external_matches,
         elapsed_ms,
         groups,
         sessions: raw_items,
@@ -1261,5 +1280,79 @@ mod tests {
         assert!(resp.ok);
         assert_eq!(resp.total_matches, 0);
         assert!(resp.sessions.is_empty());
+    }
+
+    #[test]
+    fn external_harness_adapters_integrate_with_session_index_client_filters() {
+        let dir = tempdir().unwrap();
+        let fake_home = dir.path().join("home");
+        let claude_proj = fake_home.join(".claude/projects/core");
+        let oc_proj = fake_home.join(".local/share/opencode/storage/session/p1");
+        fs::create_dir_all(&claude_proj).unwrap();
+        fs::create_dir_all(&oc_proj).unwrap();
+
+        fs::write(
+            claude_proj.join("c-1.jsonl"),
+            "{\"type\":\"user\",\"sessionId\":\"c-1\",\"cwd\":\"/work/app\",\"message\":{\"role\":\"user\",\"content\":\"修复缓存穿透问题\"}}\n",
+        )
+        .unwrap();
+        let now_ms = now_epoch_ms_u64();
+        fs::write(
+            oc_proj.join("o-1.json"),
+            format!(
+                r#"{{"id":"o-1","title":"Optimize 缓存 key","directory":"/work/app","time":{{"created":{},"updated":{}}}}}"#,
+                now_ms - 10_000,
+                now_ms
+            ),
+        )
+        .unwrap();
+
+        let all_resp = search_sessions_with_paths(
+            &SessionSearchQuery {
+                query: "缓存".into(),
+                client: "all".into(),
+                ..Default::default()
+            },
+            None,
+            &[],
+            None,
+            None,
+            Some(&fake_home),
+        );
+        assert_eq!(all_resp.total_matches, 2);
+        assert_eq!(all_resp.external_matches.get("claude").copied(), Some(1));
+        assert_eq!(all_resp.external_matches.get("opencode").copied(), Some(1));
+
+        let claude_only = search_sessions_with_paths(
+            &SessionSearchQuery {
+                query: "缓存".into(),
+                client: "claude".into(),
+                ..Default::default()
+            },
+            None,
+            &[],
+            None,
+            None,
+            Some(&fake_home),
+        );
+        assert_eq!(claude_only.client_filter, "claude");
+        assert_eq!(claude_only.total_matches, 1);
+        assert_eq!(claude_only.sessions[0].client, "claude");
+
+        let oc_only = search_sessions_with_paths(
+            &SessionSearchQuery {
+                query: "缓存".into(),
+                client: "opencode".into(),
+                ..Default::default()
+            },
+            None,
+            &[],
+            None,
+            None,
+            Some(&fake_home),
+        );
+        assert_eq!(oc_only.client_filter, "opencode");
+        assert_eq!(oc_only.total_matches, 1);
+        assert_eq!(oc_only.sessions[0].client, "opencode");
     }
 }
