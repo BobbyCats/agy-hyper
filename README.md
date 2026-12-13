@@ -95,12 +95,13 @@ Paste this prompt into **Antigravity (App or CLI), Claude Code, Codex, or Cursor
 Terminal essentials:
 
 ```bash
+agy-hyper audit --hygiene         # Turn-1 context hygiene audit across rules, skills, MCP servers & hooks
 agy-hyper audit --share           # 10s local burn audit + anonymized 2x Health Badge PNG (zero paths/UUIDs)
 agy-hyper audit --png audit.png   # full 2x Retina diagnostic PNG (1920x1200, pure Rust)
-agy-hyper radar                   # live 5-state radar across Antigravity & Codex (Waiting/Stalled/Unread/Running)
+agy-hyper radar                   # live 5-state radar across Antigravity, Codex, Claude Code & OpenCode
 agy-hyper menubar status          # inspect native macOS MenuBar companion (start|stop|status)
 agy-hyper namer sync              # auto-name recent default-titled sessions (<Emoji> <Code>·<Object>｜<Goal>)
-agy-hyper sessions --query "auth" # <15ms CJK-ready full-text search across Antigravity & Codex threads
+agy-hyper sessions --query "auth" # <15ms CJK-ready full-text search across Antigravity, Codex, Claude & OpenCode
 agy-hyper doctor --net            # audit plugin/hook conflicts, skill load, daemon RTT & dual-stack stream health
 agy-hyper update                  # SHA-256 verified 1-click release upgrade (--check to inspect only)
 agy-hyper tx diff <tx_id>         # inspect line-level unified diff for any WAL snapshot before undo
@@ -145,6 +146,7 @@ When workspace folders are collapsed in Antigravity — or when you run tasks ac
 
 Docked directly in Antigravity's auxiliary pane via `SIDECAR_UI_ENTRYPOINT_AUX_PANE` (plus interactive inline **MCP Apps (`SEP-1865`)** cards via `hyper_cockpit`), powered 100% offline by **Apache ECharts 6** and **i18next** (`English / 简体中文 / 日本語`, zero CDN). Luminance-synced with your host Light/Dark theme.
 
+- **Zero-Tax Hooks, Context Hygiene Auditor, Cross-Harness Radar & OS Watchdog (`v0.6.4`)**: slimmed `AGENTS.md` (10 lines) and silent-by-default `PreInvocation` hooks reserve injections for hard physical risks (`same_file_race`, `4x` multiplier, error loops, stalled subagents, `>=3` cold cache streak; opt into token watermarks anytime with `enable_context_nudges`); `agy-hyper audit --hygiene` audits Turn-1 fixed context tax across rules, skills, MCP servers, and hooks; `HarnessAdapter` extends live radar & CJK search beyond Antigravity and Codex to **Claude Code** and **OpenCode**; and the daemon **OS Physical Watchdog** monitors disk-write spikes (`>=50 MB/min`), oversized transcripts (`>=100 MB`), high-RSS helpers, and orphaned PID-1 processes.
 - **Real-Time Quota Bleed Alerts, Orchestrator Awareness & 3-Surface Convergence (`v0.6.1`)**: live detection of consecutive `0-cache-read` cold turns (`zero_cache_streak`), `agy v1.5.17+` `4x` custom/plugin agent multiplier risk (`four_x_agent_risk`), intentional Orchestrator (`Neon`/`Carbon`/`Argon` + `Hydrogen`) dual-model runs excluded from false-positive split-cache drops, expanded model coverage (`gemini-4-hydrogen-low`, `gemini-4-argon-medium`, `gemini-pro-orchestrator*`), and `<20%` Low-Quota cues (localized in EN/中文/日本語 across Hyper Deck, MCP App, and MenuBar in `v0.6.3`) — synced from one canonical `CockpitSnapshot` across Sidecar, statusline, `AGYHyperBar`, and a slimmed `SEP-1865` **Session Action Strip** (`cockpit.html` with 1-click `/compact` rescue & abnormal-only radar surfacing). `tx-diff.html` and `agy-hyper tx rollback --preflight` add read-only ETag drift pre-flight checks, synchronous double-click locks, and file-rewind pairing notes for Antigravity Chat-Only Rewind; native browser `title=` / `<select>` chrome is replaced by unified token controls with CI-enforced `scripts/check_ui_guardrails.mjs`, strict `DELETE`-on-write cache invalidation, Windows Python `sqlite3` fallback, and Fail-Small SQLite/subprocess bulkheads.
 - **Layered Safe-Default Design & 1-Click Verified Upgrade (`v0.6.x`)**: defaults to **Safe** (bundled AST/ripgrep reads & passive WAL while keeping Antigravity's native `edit_file` inline diffs intact), or switch anytime between **Observe** (read-only cockpit + burn audit + passive WAL), **Balanced**, and **Hyper**, plus granular per-tool toggles (`MCP Read`, `MCP Edit`, `MCP Check`, `Release Update Radar`) under **Engine**. When a new release ships, a non-blocking GitHub redirect tag check lights up a subtle `↑ vX.Y.Z` topbar badge for 1-click `SHA256SUMS`-verified upgrade and seamless Sidecar + MenuBar reload.
 - **4-Tab Hyper Deck (`Live / Burn / Rewind / Engine`)**:
@@ -278,9 +280,9 @@ agy-hyper menubar start|stop|status             # Manage the native macOS MenuBa
 agy-hyper radar [--recent 8] [--ack <id>] [--json]  # Inspect 5-state live cross-client session radar
 agy-hyper namer sync [--limit 16] [--json]      # Queue smart auto-naming for recent default-titled sessions
 agy-hyper namer run <conversation_id> [--force] [--json]  # Immediately generate or refresh a session title
-agy-hyper sessions [--query <q>] [--client all|agy|codex] [--group <g>] [--days N] [--json]  # <15ms CJK session search
+agy-hyper sessions [--query <q>] [--client all|agy|codex|claude|opencode] [--group <g>] [--days N] [--json]  # <15ms CJK session search
 agy-hyper ui [--port 47821]                     # Launch AGY Hyper Deck standalone in browser
-agy-hyper audit [--days 14] [--sessions 80] [--share [card.png]] [--share-png card.png] [--share-svg card.svg] [--png card.png] [--svg card.svg] [--theme dark|light] [--json]
+agy-hyper audit [--hygiene] [--workspace <dir>] [--days 14] [--sessions 80] [--share [card.png]] [--share-png card.png] [--share-svg card.svg] [--png card.png] [--svg card.svg] [--theme dark|light] [--json]
 agy-hyper usage [--window 24h|7d|30d|90d] [--currency CNY] [--json]
 agy-hyper bench [--sessions 10] [--svg waterfall.svg] [--cache-ttl] [--json]
 agy-hyper statusline [--format compact|rich|json] [--title] [--no-color]
@@ -290,7 +292,7 @@ agy-hyper tx diff <tx_id> [--json]              # Print line-level Unified Diff 
 agy-hyper tx rollback <tx_id> [--force]         # Atomically restore files to pre-edit bytes
 agy-hyper config show                           # Print active configuration
 agy-hyper config profile observe|safe|balanced|hyper    # Switch layered cockpit / MCP acceleration mode
-agy-hyper config toggle enable_mcp_read|enable_mcp_edit|enable_mcp_check|enable_update_check true|false
+agy-hyper config toggle enable_context_nudges|enable_mcp_read|enable_mcp_edit|enable_mcp_check|enable_update_check true|false
 agy-hyper config currency USD|CNY|JPY|EUR|GBP|HKD|SGD|KRW
 agy-hyper config fx <CODE> <RATE_PER_USD>       # Set custom offline FX override
 ```

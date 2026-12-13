@@ -706,7 +706,7 @@
     const tree = snap.session_tree || null;
     const activeConvId = pulse?.conversation_id || bench?.conversation_id || '';
 
-    $('version-pill').textContent = `v${eng.version || snap.version || snap.update_state?.current_version || '0.6.3'}`;
+    $('version-pill').textContent = `v${eng.version || snap.version || snap.update_state?.current_version || '0.6.4'}`;
     renderUpdateRadar(snap, state);
     renderQuotaAlerts(snap, state);
     renderSimpleXrayMicroBar(bench);

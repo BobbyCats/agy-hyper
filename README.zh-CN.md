@@ -95,12 +95,13 @@ git clone https://github.com/BobbyCats/agy-hyper.git && cd agy-hyper && ./instal
 常用终端命令：
 
 ```bash
+agy-hyper audit --hygiene         # 首轮规则 / Skill / MCP / Hook 固定上下文税体检
 agy-hyper audit --share           # 10 秒本机烧额度诊断 + 脱敏 2x 健康体检卡 PNG（零路径 / 零 UUID）
 agy-hyper audit --png audit.png   # 完整版 2x 高清 PNG 诊断卡（1920x1200，纯 Rust 直出）
-agy-hyper radar                   # 跨 Antigravity & Codex 五态实时任务雷达（待确认 / 卡住 / 未读完成 / 运行中）
+agy-hyper radar                   # 跨 Antigravity、Codex、Claude Code 与 OpenCode 五态实时任务雷达
 agy-hyper menubar status          # 查看或启停 macOS 原生顶部菜单栏雷达（start|stop|status）
 agy-hyper namer sync              # 一键扫描并为默认标题窗口生成结构化命名（<Emoji> <短码>·<对象>｜<目标>）
-agy-hyper sessions --query "鉴权" # <15ms 跨 Antigravity & Codex 中文子串与全文检索
+agy-hyper sessions --query "鉴权" # <15ms 跨 Antigravity、Codex、Claude 与 OpenCode 中文全文检索
 agy-hyper doctor --net            # 排查插件/Hook 冲突、Skill 基线负载、守护进程延迟与双栈流连通性
 agy-hyper update                  # SHA-256 强校验一键升级（加 --check 仅检查不安装）
 agy-hyper tx diff <tx_id>         # 撤回前先在终端审阅 WAL 快照的行级红绿 Diff
@@ -145,6 +146,7 @@ agy-hyper ui                      # 在浏览器独立打开 AGY Hyper Deck (127
 
 通过官方 `SIDECAR_UI_ENTRYPOINT_AUX_PANE` 协议原生嵌入右侧边栏（并支持 `SEP-1865` **MCP Apps** 协议在对话流内联渲染 `hyper_cockpit` 与 `tx-diff` 交互卡片），100% 本地离线内置 **Apache ECharts 6** 与 **i18next**（`English / 简体中文 / 日本語`，零外网 CDN），自动同步宿主明暗主题。
 
+- **零干扰 Hook 瘦身、上下文卫生体检、跨宿主雷达与 OS 物理看门狗（`v0.6.4`）**：`AGENTS.md` 精简至 10 行纯工具契约，默认静默 `PreInvocation` 日常水位提醒，仅在真实物理事故（写碰撞、`4x` 倍率、连续报错死循环、子代理失联、`>=3` 轮零缓存失血）时注入告警（可随时通过 `enable_context_nudges` 恢复）；新增 `agy-hyper audit --hygiene` 量化首轮规则/Skill/MCP/Hook 固定税与重复 Skill；`HarnessAdapter` 将实时雷达与中文检索从 Antigravity + Codex 扩展至 **Claude Code** 与 **OpenCode**；守护进程内置 **OS 物理看门狗**，持续监控磁盘暴写（`>=50 MB/min`）、巨型日志（`>=100 MB`）、高内存辅助进程与 PID-1 孤儿进程。
 - **实时配额失血双红灯、Orchestrator 识别与三端界面收敛（`v0.6.1`）**：实时监测连续 `0-cache-read` 失血（`zero_cache_streak`）与 `agy v1.5.17+` 4x 自定义/插件 Agent 倍率风险（`four_x_agent_risk`），精准识别 Orchestrator（`Neon`/`Carbon`/`Argon` + `Hydrogen`）双模型协同以避免误报缓存分裂，补齐 `gemini-4-hydrogen-low`、`gemini-4-argon-medium`、`gemini-pro-orchestrator*` 模型表与 `<20%` 低额度提醒（`v0.6.3` 起全部告警正文与建议在侧边栏、MCP App 与 macOS 顶栏完整支持 EN/中文/日本語三语本地化）；全部状态由单一权威 `CockpitSnapshot` 同步驱动 Sidecar、`statusline`、`AGYHyperBar` 及瘦身后的 `SEP-1865` **会话动作条**（`cockpit.html`，常态折叠、异常自动浮出 + 一键 `/compact` 救援）。`tx-diff.html` 与 `agy-hyper tx rollback --preflight` 补齐只读 ETag 漂移预检、防双击在途锁与 Chat-Only Rewind 协同说明；全面清零原生 `title=`/`<select>` 并通过 CI 护栏脚本 `scripts/check_ui_guardrails.mjs` 门禁守护，叠加写时严格 `DELETE` 缓存失效、Windows Python `sqlite3` 兜底与 SQLite/子进程舱壁隔离。
 - **分层 Safe 默认策略与无感更新雷达（`v0.6.x`）**：默认以 **安全稳健（Safe）** 模式启动（开启打包读与同步校验，同时完整保留 Antigravity 原生 `edit_file` 行内 Diff），也可以随时切至 **纯观测（Observe）**（零侵入驾驶舱 + 烧钱诊断 + 被动 WAL）或解锁 **均衡 / 狂暴** 全量 Rust MCP 加速，并在 **引擎** 页独立开关读写校验与更新雷达。新版本发布时通过 GitHub `Location` 重定向头低频检查，在顶部点亮 `↑ vX.Y.Z` 徽章支持一键 `SHA256SUMS` 校验升级。
 - **四标签 Hyper Deck 驾驶舱（`Live 现场 / Burn 烧钱 / Rewind 撤回 / Engine 引擎`）**：
@@ -278,9 +280,9 @@ agy-hyper menubar start|stop|status             # 管理 macOS 原生顶部菜�
 agy-hyper radar [--recent 8] [--ack <id>] [--json]  # 查看跨端五态实时会话雷达快照
 agy-hyper namer sync [--limit 16] [--json]      # 批量扫描并命名仍为默认标题的近期会话
 agy-hyper namer run <conversation_id> [--force] [--json]  # 立即生成或强制刷新指定会话标题
-agy-hyper sessions [--query <q>] [--client all|agy|codex] [--group <g>] [--days N] [--json]  # <15ms 跨端中文会话检索
+agy-hyper sessions [--query <q>] [--client all|agy|codex|claude|opencode] [--group <g>] [--days N] [--json]  # <15ms 跨端中文会话检索
 agy-hyper ui [--port 47821]                     # 在浏览器独立打开 AGY Hyper Deck
-agy-hyper audit [--days 14] [--sessions 80] [--share [card.png]] [--share-png card.png] [--share-svg card.svg] [--png card.png] [--svg card.svg] [--theme dark|light] [--json]
+agy-hyper audit [--hygiene] [--workspace <dir>] [--days 14] [--sessions 80] [--share [card.png]] [--share-png card.png] [--share-svg card.svg] [--png card.png] [--svg card.svg] [--theme dark|light] [--json]
 agy-hyper usage [--window 24h|7d|30d|90d] [--currency CNY] [--json]
 agy-hyper bench [--sessions 10] [--svg waterfall.svg] [--cache-ttl] [--json]
 agy-hyper statusline [--format compact|rich|json] [--title] [--no-color]
@@ -290,7 +292,7 @@ agy-hyper tx diff <tx_id> [--json]              # 查看任意 WAL 事务的行�
 agy-hyper tx rollback <tx_id> [--force]         # 原子恢复文件到修改前字节状态
 agy-hyper config show                           # 查看当前生效配置
 agy-hyper config profile observe|safe|balanced|hyper    # 切换分层观测 / 加速模式
-agy-hyper config toggle enable_mcp_read|enable_mcp_edit|enable_mcp_check|enable_update_check true|false
+agy-hyper config toggle enable_context_nudges|enable_mcp_read|enable_mcp_edit|enable_mcp_check|enable_update_check true|false
 agy-hyper config currency USD|CNY|JPY|EUR|GBP|HKD|SGD|KRW
 agy-hyper config fx <货币代码> <对美元汇率>       # 自定义本地离线汇率
 ```
