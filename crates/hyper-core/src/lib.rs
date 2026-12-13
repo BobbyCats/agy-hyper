@@ -11,6 +11,7 @@ pub mod jail;
 pub mod json_util;
 pub mod namer;
 pub mod native_capture;
+pub mod os_watchdog;
 pub mod radar;
 pub mod runner;
 pub mod search;

@@ -739,6 +739,8 @@ struct DoctorReport {
     checks: Vec<DoctorCheckItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hygiene: Option<hyper_core::hygiene::HygieneReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    os_watchdog: Option<hyper_core::os_watchdog::OsWatchdogSummary>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1560,7 +1562,35 @@ fn handle_doctor(with_net: bool, as_json: bool) -> Result<()> {
         ),
     });
 
-    // 12. Optional --net Stream & Dual-Stack Probe
+    // 12. OS Physical Watchdog (Disk & Orphan Process Check)
+    let os_watchdog = hyper_core::os_watchdog::sample_os_watchdog_once();
+    let wd_status = if os_watchdog.status == "ok" {
+        "ok"
+    } else {
+        "warn"
+    };
+    let wd_detail = if os_watchdog.alerts.is_empty() {
+        format!(
+            "clean ({:.1} MB brain/state · max transcript {:.1} MB · 0 orphan/high-RSS helpers)",
+            os_watchdog.watched_disk_mb, os_watchdog.largest_transcript_mb
+        )
+    } else {
+        os_watchdog
+            .alerts
+            .iter()
+            .take(2)
+            .map(|a| a.title.clone())
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    checks.push(DoctorCheckItem {
+        id: "os_watchdog".into(),
+        status: wd_status.into(),
+        label: "OS Watchdog".into(),
+        detail: wd_detail,
+    });
+
+    // 13. Optional --net Stream & Dual-Stack Probe
     if with_net {
         let ipv4 = run_curl_net_probe(true);
         let auto_stack = run_curl_net_probe(false);
@@ -1584,6 +1614,7 @@ fn handle_doctor(with_net: bool, as_json: bool) -> Result<()> {
         info_count,
         checks,
         hygiene: Some(hygiene_rep),
+        os_watchdog: Some(os_watchdog),
     };
 
     if as_json {

@@ -430,6 +430,8 @@ pub struct CockpitSnapshot {
     pub orchestrator_active: bool,
     #[serde(default)]
     pub radar_summary: Option<RadarCompactSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_watchdog: Option<hyper_core::os_watchdog::OsWatchdogSummary>,
 }
 
 /// Ultra-lightweight lock-free payload for Antigravity CLI `statusLine` / `title` (`<2ms`).

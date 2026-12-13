@@ -460,15 +460,31 @@ fn handle_line(
             conversation_id,
             transcript_path,
         } => {
-            let (engine, config, recent_events, bench_cache, usage_cache, recent_quota) =
-                match state.lock() {
-                    Ok(g) => {
-                        let (e, c, ev, bc, uc) = g.snapshot_parts();
-                        (e, c, ev, bc, uc, g.recent_live_quota())
-                    }
-                    Err(_) => return DaemonResponse::err("daemon state lock poisoned"),
-                };
+            let (
+                engine,
+                config,
+                recent_events,
+                bench_cache,
+                usage_cache,
+                recent_quota,
+                os_watchdog_cache,
+            ) = match state.lock() {
+                Ok(g) => {
+                    let (e, c, ev, bc, uc) = g.snapshot_parts();
+                    (
+                        e,
+                        c,
+                        ev,
+                        bc,
+                        uc,
+                        g.recent_live_quota(),
+                        g.os_watchdog_cache(),
+                    )
+                }
+                Err(_) => return DaemonResponse::err("daemon state lock poisoned"),
+            };
             let cached_radar = radar.recent_snapshot(Duration::from_secs(12));
+            let os_watchdog = os_watchdog_cache.lock().ok().map(|mut w| w.sample_cached());
             let snap = build_cockpit_snapshot_with_context(
                 engine,
                 config,
@@ -479,6 +495,7 @@ fn handle_line(
                 transcript_path.as_deref(),
                 cached_radar.as_ref(),
                 recent_quota.as_ref(),
+                os_watchdog,
             );
             return DaemonResponse::ok(snap);
         }

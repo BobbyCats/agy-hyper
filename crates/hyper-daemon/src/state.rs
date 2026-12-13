@@ -9,6 +9,7 @@ use hyper_core::context_pack::{
     build_context_pack_with_cache, AstOutlineCache, ContextPackRequest, ContextPackResult,
 };
 use hyper_core::jail::WorkspaceJail;
+use hyper_core::os_watchdog::{OsDiskTracker, OsWatchdogSummary};
 use hyper_core::radar::{
     build_radar_compact_summary, build_session_radar, SessionRadarResponse,
 };
@@ -42,6 +43,7 @@ const MAX_EVENTS: usize = 120;
 const MAX_WATCHED_WORKSPACES: usize = 8;
 const MAX_WORKSPACE_REVS: usize = 32;
 const LIVE_QUOTA_TTL_SECS: u64 = 900;
+const OS_WATCHDOG_TTL_SECS: u64 = 30;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveQuotaSnapshot {
@@ -166,6 +168,25 @@ impl BenchCache {
 }
 
 #[derive(Debug, Default)]
+pub struct OsWatchdogCache {
+    tracker: OsDiskTracker,
+    last_sample: Option<(Instant, OsWatchdogSummary)>,
+}
+
+impl OsWatchdogCache {
+    pub fn sample_cached(&mut self) -> OsWatchdogSummary {
+        if let Some((ts, cached)) = &self.last_sample {
+            if ts.elapsed() < Duration::from_secs(OS_WATCHDOG_TTL_SECS) {
+                return cached.clone();
+            }
+        }
+        let fresh = self.tracker.sample_default();
+        self.last_sample = Some((Instant::now(), fresh.clone()));
+        fresh
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct UsageLedgerCache {
     loaded: bool,
     ledger: UsageLedger,
@@ -276,6 +297,7 @@ pub struct DaemonState {
     last_check_preset: Arc<Mutex<HashMap<String, String>>>,
     pub bench_cache: Arc<Mutex<BenchCache>>,
     pub usage_cache: Arc<Mutex<UsageLedgerCache>>,
+    pub os_watchdog_cache: Arc<Mutex<OsWatchdogCache>>,
     ast_cache: AstOutlineCache,
     handles: Arc<Mutex<HandleStore>>,
     last_reported_quota: Arc<Mutex<Option<(Instant, LiveQuotaSnapshot)>>>,
@@ -409,6 +431,7 @@ impl DaemonState {
             last_check_preset: Arc::new(Mutex::new(HashMap::new())),
             bench_cache: Arc::new(Mutex::new(BenchCache::default())),
             usage_cache: Arc::new(Mutex::new(UsageLedgerCache::default())),
+            os_watchdog_cache: Arc::new(Mutex::new(OsWatchdogCache::default())),
             ast_cache: AstOutlineCache::default(),
             handles: Arc::new(Mutex::new(HandleStore::default())),
             last_reported_quota: Arc::new(Mutex::new(None)),
@@ -1032,6 +1055,10 @@ impl DaemonState {
         )
     }
 
+    pub fn os_watchdog_cache(&self) -> Arc<Mutex<OsWatchdogCache>> {
+        self.os_watchdog_cache.clone()
+    }
+
     pub fn record_rollback(&mut self, tx_id: &str, res: &RollbackResult) {
         let ws_opt = (!res.workspace_root.trim().is_empty()).then(|| res.workspace_root.clone());
         let mut changed_paths: Vec<String> = res.restored_files.clone();
@@ -1451,6 +1478,7 @@ pub fn build_cockpit_snapshot(
         transcript_path,
         None,
         None,
+        None,
     )
 }
 
@@ -1465,6 +1493,7 @@ pub fn build_cockpit_snapshot_with_context(
     transcript_path: Option<&str>,
     cached_radar: Option<&SessionRadarResponse>,
     cached_cli_quota: Option<&LiveQuotaSnapshot>,
+    os_watchdog: Option<OsWatchdogSummary>,
 ) -> CockpitSnapshot {
     let all_sessions = discover_session_summaries(60);
     let tpath = resolve_transcript_path(transcript_path, conversation_id)
@@ -1884,6 +1913,7 @@ pub fn build_cockpit_snapshot_with_context(
         quota_alerts,
         orchestrator_active,
         radar_summary,
+        os_watchdog,
     }
 }
 
