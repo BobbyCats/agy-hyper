@@ -3,7 +3,7 @@ use crate::usage::default_brain_dirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_DIR_SCAN_DEPTH: usize = 3;
 const DISK_SPIKE_THRESHOLD_MB_PER_MIN: f64 = 50.0;
@@ -258,7 +258,7 @@ pub fn scan_agent_processes() -> Vec<ProcessSample> {
     cmd.args(["-eo", "pid=,ppid=,rss=,etime=,comm=,args="]);
     match crate::sqlite_util::run_command_bounded_with_output(
         &mut cmd,
-        Duration::from_millis(1_500),
+        std::time::Duration::from_millis(1_500),
         512 * 1024,
     ) {
         Ok(bytes) => parse_ps_output(&String::from_utf8_lossy(&bytes), std::process::id()),

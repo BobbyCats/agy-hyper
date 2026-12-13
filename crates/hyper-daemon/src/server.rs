@@ -1673,10 +1673,11 @@ mod tests {
             let sock = tmp_dir.join("test.sock");
             fs::write(&sock, b"a").unwrap();
             let orig = unix_path_inode(&sock).unwrap();
+            let _orig_guard = fs::File::open(&sock).unwrap();
             assert!(unix_path_matches_inode(&sock, orig));
             fs::remove_file(&sock).unwrap();
             assert!(!unix_path_matches_inode(&sock, orig));
-            // Replacing with a new file yields a different inode (on standard POSIX FS).
+            // Replacing with a new file yields a different inode while `_orig_guard` holds `orig`.
             let alt = tmp_dir.join("test2.sock");
             fs::write(&alt, b"b").unwrap();
             fs::rename(&alt, &sock).unwrap();
