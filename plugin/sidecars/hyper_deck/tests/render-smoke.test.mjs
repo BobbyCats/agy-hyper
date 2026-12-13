@@ -285,7 +285,7 @@ test('split render modules bind all cross-module exports and render snapshot/bur
   };
 
   const snap = {
-    version: '0.6.4',
+    version: '0.6.5',
     transport: 'uds-daemon',
     rpc_rtt_ms: 0.25,
     orchestrator_active: true,
@@ -305,7 +305,7 @@ test('split render modules bind all cross-module exports and render snapshot/bur
       enable_update_check: true,
     },
     engine: {
-      version: '0.6.4',
+      version: '0.6.5',
       pid: 12345,
       rss_mb: 26.4,
       uptime_secs: 120,
@@ -372,8 +372,8 @@ test('split render modules bind all cross-module exports and render snapshot/bur
       },
     ],
     update_state: {
-      current_version: '0.6.4',
-      latest_version: '0.6.4',
+      current_version: '0.6.5',
+      latest_version: '0.6.5',
       update_available: false,
     },
     warmth: { level: 'cool', score: 15 },
@@ -381,7 +381,7 @@ test('split render modules bind all cross-module exports and render snapshot/bur
 
   hd.render.renderSnapshot(snap, state, () => {}, () => {}, () => {});
   assert.equal(byId.get('daemon-label').textContent, 'app.daemon_online:rtt=0.25');
-  assert.equal(byId.get('version-pill').textContent, 'v0.6.4');
+  assert.equal(byId.get('version-pill').textContent, 'v0.6.5');
 
   hd.render.renderUsageReport(
     {

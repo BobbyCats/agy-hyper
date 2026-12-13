@@ -7,7 +7,7 @@ description: Install, verify, configure, inspect usage/telemetry, rollback WAL f
 
 Use this guide when a user asks you to install, upgrade, verify, configure, troubleshoot, or uninstall **AGY Hyper** (`BobbyCats/agy-hyper`).
 
-> **Architecture & Safety Guarantees (`v0.6.4`)**:
+> **Architecture & Safety Guarantees (`v0.6.5`)**:
 > - Uses **100% official Antigravity plugin protocols** (MCP, MCP Apps `SEP-1865`, Hooks, Rules, `SIDECAR_UI_ENTRYPOINT_AUX_PANE`), plus an optional native SwiftUI macOS MenuBar & Burn Pet companion (`AGYHyperBar`). Does **not** inject into Electron DOM, open CDP debugging ports, or modify `~/.gemini/config/config.json`.
 > - Defaults to **`Safe` profile** (fast `hyper_pack`/`hyper_search` + passive WAL while preserving native inline edit diffs; pass `--observe` for read-only cockpit mode or `--no-menubar` on macOS to skip `AGYHyperBar` LaunchAgent registration). Hyper Deck organizes telemetry into 4 tabs (**Live / Burn / Rewind / Engine**) with real `agy` Live Quota Runway and 3-language (`en / zh-CN / ja`) redacted Share Card export.
 > - Single ~10MB static Rust binary (`agy-hyper`); zero Rust/Python/`ripgrep`/`git` runtime dependencies required for release installs.
@@ -75,7 +75,7 @@ Confirm:
 # Release update radar & SHA-256 verified 1-click upgrade
 agy-hyper update --check
 agy-hyper update
-agy-hyper update --dismiss 0.6.4
+agy-hyper update --dismiss 0.6.5
 
 # Daemon & native macOS MenuBar radar lifecycle
 agy-hyper daemon status

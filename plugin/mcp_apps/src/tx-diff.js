@@ -127,7 +127,7 @@ let preflightInFlightLock = false;
 let rollbackInFlightLock = false;
 
 const app = new App(
-  { name: "AGY Hyper TX Diff", version: "0.6.4" },
+  { name: "AGY Hyper TX Diff", version: "0.6.5" },
   {},
   { autoResize: false }
 );
