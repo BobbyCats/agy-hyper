@@ -5,7 +5,9 @@
     escapeHtml,
     fmtCurrency,
     fmtRelTime,
+    fmtSec,
     fmtTokens,
+    setCustomSelectValue,
     setTip,
     t,
   } = root.api;

@@ -1019,7 +1019,11 @@
       if (seq !== pollSeq) return;
       if (!snap.error) {
         state.lastSnap = snap;
-        render();
+        try {
+          render();
+        } catch (renderErr) {
+          console.error('[hyper-deck] render failed:', renderErr);
+        }
       }
     } catch {
       if (seq === pollSeq) {
