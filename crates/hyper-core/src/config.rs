@@ -150,6 +150,8 @@ pub struct HyperConfig {
     pub max_wal_entries: usize,
     pub enable_ui_pill: bool,
     #[serde(default)]
+    pub enable_context_nudges: bool,
+    #[serde(default)]
     pub enable_watchdog_notify: bool,
     #[serde(default = "default_true")]
     pub enable_radar_sound: bool,
@@ -205,6 +207,7 @@ impl Default for HyperConfig {
             enable_mcp_check: true,
             max_wal_entries: 100,
             enable_ui_pill: true,
+            enable_context_nudges: false,
             enable_watchdog_notify: false,
             enable_radar_sound: true,
             enable_update_check: true,
@@ -301,6 +304,7 @@ impl HyperConfig {
             "block_secret_files" => self.block_secret_files = value,
             "allow_custom_argv_checks" => self.allow_custom_argv_checks = value,
             "enable_ui_pill" => self.enable_ui_pill = value,
+            "enable_context_nudges" => self.enable_context_nudges = value,
             "enable_watchdog_notify" => self.enable_watchdog_notify = value,
             "enable_radar_sound" => self.enable_radar_sound = value,
             "burn_pet_enabled" => self.burn_pet_enabled = value,
@@ -556,6 +560,7 @@ mod tests {
         assert!(def.enable_mcp_read);
         assert!(!def.enable_mcp_edit);
         assert!(def.enable_mcp_check);
+        assert!(!def.enable_context_nudges);
         assert!(!def.enable_watchdog_notify);
         assert!(!def.session_naming.enabled);
         assert_eq!(def.session_naming.model, "auto");
@@ -598,6 +603,7 @@ mod tests {
         assert!(legacy.enable_mcp_edit);
         assert!(legacy.enable_mcp_check);
         assert!(legacy.enable_update_check);
+        assert!(!legacy.enable_context_nudges);
         assert!(!legacy.enable_watchdog_notify);
         assert!(!legacy.burn_pet_enabled);
         assert_eq!(legacy.burn_pet_id, "");
@@ -609,6 +615,8 @@ mod tests {
         assert!(!toggled.enable_update_check);
         assert!(!toggled.session_naming.enabled);
         assert_eq!(toggled.session_naming.model, "auto");
+        toggled.set_toggle("enable_context_nudges", true).unwrap();
+        assert!(toggled.enable_context_nudges);
         toggled.set_toggle("session_naming", true).unwrap();
         assert!(toggled.session_naming.enabled);
         assert!(!cfg.session_naming.enabled);

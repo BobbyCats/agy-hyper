@@ -597,6 +597,149 @@ fn build_guard_payload(
     })
 }
 
+fn should_emit_context_nudge(pulse: &TranscriptPulse, cfg: &HyperConfig) -> bool {
+    cfg.enable_context_nudges && pulse.health != HealthLevel::Green
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_pre_invocation_messages(
+    payload: &Value,
+    pulse: &TranscriptPulse,
+    cfg: &HyperConfig,
+    is_subagent: bool,
+    agent_name: &str,
+    child_alerts: &[ChildSubagentAlert],
+    collision_alert: Option<&hyper_core::wal::WriteCollisionAlert>,
+    prev: &GuardState,
+) -> (Vec<String>, GuardState) {
+    let has_loop_streak = pulse.consecutive_error_streak >= 2;
+    let has_zero_cache_streak = pulse.zero_cache_streak >= 3;
+    let four_x_evidence = pulse
+        .four_x_agent_evidence
+        .clone()
+        .or_else(|| detect_four_x_agent_risk_in_value(payload));
+    let context_nudge_eligible = should_emit_context_nudge(pulse, cfg);
+
+    let step_i64 = pulse.max_step as i64;
+    let mut next_state = GuardState {
+        last_warned_step: prev.last_warned_step,
+        last_loop_warned_step: prev.last_loop_warned_step,
+        total_tokens: pulse.total_tokens,
+        last_health: prev.last_health,
+        last_child_alert_step: prev.last_child_alert_step,
+        last_child_alert_sig: prev.last_child_alert_sig.clone(),
+        last_collision_sig: prev.last_collision_sig.clone(),
+        last_zero_cache_warned_step: prev.last_zero_cache_warned_step,
+        last_four_x_warned_step: prev.last_four_x_warned_step,
+    };
+
+    if !context_nudge_eligible
+        && !has_loop_streak
+        && !has_zero_cache_streak
+        && four_x_evidence.is_none()
+        && child_alerts.is_empty()
+        && collision_alert.is_none()
+    {
+        return (Vec::new(), next_state);
+    }
+
+    let mut messages: Vec<String> = Vec::new();
+
+    if has_loop_streak && !context_nudge_eligible {
+        if (step_i64 - prev.last_loop_warned_step) >= 3 {
+            next_state.last_loop_warned_step = step_i64;
+            messages.push(build_loop_guard_message(pulse, is_subagent, agent_name));
+        }
+    } else if context_nudge_eligible || has_loop_streak {
+        let is_pure_loop =
+            pulse.health_reason == "error_loop" && pulse.total_tokens < pulse.effective_yellow_tokens;
+        if is_pure_loop || (pulse.health == HealthLevel::Green && has_loop_streak) {
+            if (step_i64 - prev.last_loop_warned_step) >= 3
+                || (pulse.health == HealthLevel::Red && prev.last_health != Some(HealthLevel::Red))
+            {
+                next_state.last_loop_warned_step = step_i64;
+                next_state.last_health = Some(pulse.health);
+                messages.push(build_loop_guard_message(pulse, is_subagent, agent_name));
+            }
+        } else {
+            let escalated_to_red =
+                pulse.health == HealthLevel::Red && prev.last_health != Some(HealthLevel::Red);
+            let min_step_gap = if pulse.recent_timeouts > 0 || has_loop_streak {
+                4
+            } else {
+                10
+            };
+            if (step_i64 - prev.last_warned_step) >= min_step_gap || escalated_to_red {
+                next_state.last_warned_step = step_i64;
+                if has_loop_streak {
+                    next_state.last_loop_warned_step = step_i64;
+                }
+                next_state.last_health = Some(pulse.health);
+                let ws_str = extract_workspace_str(payload);
+                let code_ws = if ws_str.is_empty() {
+                    false
+                } else {
+                    is_code_workspace(Path::new(ws_str))
+                };
+                messages.push(build_guard_message(
+                    pulse,
+                    cfg,
+                    is_subagent,
+                    agent_name,
+                    code_ws,
+                ));
+            }
+        }
+    }
+
+    if has_zero_cache_streak
+        && (prev.last_zero_cache_warned_step == 0
+            || (step_i64 - prev.last_zero_cache_warned_step) >= 4)
+    {
+        next_state.last_zero_cache_warned_step = step_i64.max(1);
+        messages.push(format!(
+            "[AGY Hyper Quota Guard] Cold cache streak detected ({} consecutive turns with 0 cache_read_tokens, {:.1}k uncached input). Keep turns inside prompt-cache TTL, avoid mid-session model or prompt churn, or run /compact if cache fails to warm.",
+            pulse.zero_cache_streak,
+            pulse.zero_cache_input_tokens as f64 / 1000.0
+        ));
+    }
+
+    if let Some(evidence) = four_x_evidence {
+        if prev.last_four_x_warned_step == 0 || (step_i64 - prev.last_four_x_warned_step) >= 20 {
+            next_state.last_four_x_warned_step = step_i64.max(1);
+            messages.push(format!(
+                "[AGY Hyper Quota Guard] Custom/plugin agent invocation detected ({}) which may trigger a 4x quota multiplier in Antigravity CLI v1.5.17+. {}",
+                evidence, FOUR_X_AGENT_REMEDIATION_HINT
+            ));
+        }
+    }
+
+    if !child_alerts.is_empty() {
+        let sig = child_alerts_signature(child_alerts);
+        if sig != prev.last_child_alert_sig || (step_i64 - prev.last_child_alert_step) >= 4 {
+            if let Some(msg) = format_child_watchdog_message(child_alerts) {
+                next_state.last_child_alert_step = step_i64;
+                next_state.last_child_alert_sig = sig;
+                messages.push(msg);
+            }
+        }
+    }
+
+    if let Some(col) = collision_alert {
+        let col_sig = format!("{}:{}:{}", col.kind, col.latest_ts_ms, col.rel_paths.join(","));
+        if col_sig != prev.last_collision_sig {
+            next_state.last_collision_sig = col_sig;
+            messages.push(format!(
+                "[AGY Hyper Write-Race Guard] {} distinct writer sessions modified shared workspace file(s) [{}] within 5m. Re-read affected files before editing, pass `expected_etag` in `hyper_edit`, and prefer `workspace=\"share\"` (or `\"branch\"`) when spawning parallel `/swarm` or `run_workflow` writers. Instant WAL rollback is available in [Open Hyper Deck](sidecar://agy-hyper/hyper_deck/).",
+                col.writer_count,
+                col.rel_paths.join(", ")
+            ));
+        }
+    }
+
+    (messages, next_state)
+}
+
 /// Sub-2ms native Rust `PreInvocation` context, cache-cliff, timeout & subagent watchdog guard.
 pub fn run_pre_invocation() -> Result<()> {
     let payload = read_stdin_json();
@@ -639,23 +782,6 @@ pub fn run_pre_invocation() -> Result<()> {
         None
     };
 
-    let has_loop_streak = pulse.consecutive_error_streak >= 2;
-    let has_zero_cache_streak = pulse.zero_cache_streak >= 2;
-    let four_x_evidence = pulse
-        .four_x_agent_evidence
-        .clone()
-        .or_else(|| detect_four_x_agent_risk_in_value(&payload));
-    let self_alert_eligible = pulse.health != HealthLevel::Green || has_loop_streak;
-    if !self_alert_eligible
-        && !has_zero_cache_streak
-        && four_x_evidence.is_none()
-        && child_alerts.is_empty()
-        && collision_alert.is_none()
-    {
-        println!("{{}}");
-        return Ok(());
-    }
-
     let state_dir = HyperConfig::data_dir().join("guard_state");
     let safe_id = hyper_core::config::sanitize_id(conv_id).unwrap_or("default");
     let state_file: PathBuf = state_dir.join(format!("{}.json", safe_id));
@@ -664,107 +790,16 @@ pub fn run_pre_invocation() -> Result<()> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
 
-    let step_i64 = pulse.max_step as i64;
-    let mut next_state = GuardState {
-        last_warned_step: prev.last_warned_step,
-        last_loop_warned_step: prev.last_loop_warned_step,
-        total_tokens: pulse.total_tokens,
-        last_health: prev.last_health,
-        last_child_alert_step: prev.last_child_alert_step,
-        last_child_alert_sig: prev.last_child_alert_sig.clone(),
-        last_collision_sig: prev.last_collision_sig.clone(),
-        last_zero_cache_warned_step: prev.last_zero_cache_warned_step,
-        last_four_x_warned_step: prev.last_four_x_warned_step,
-    };
-
-    let mut messages: Vec<String> = Vec::new();
-
-    if self_alert_eligible {
-        let is_pure_loop =
-            pulse.health_reason == "error_loop" && pulse.total_tokens < pulse.effective_yellow_tokens;
-        if is_pure_loop || (pulse.health == HealthLevel::Green && has_loop_streak) {
-            if (step_i64 - prev.last_loop_warned_step) >= 3
-                || (pulse.health == HealthLevel::Red && prev.last_health != Some(HealthLevel::Red))
-            {
-                next_state.last_loop_warned_step = step_i64;
-                next_state.last_health = Some(pulse.health);
-                messages.push(build_loop_guard_message(&pulse, is_subagent, &agent_name));
-            }
-        } else {
-            let escalated_to_red =
-                pulse.health == HealthLevel::Red && prev.last_health != Some(HealthLevel::Red);
-            let min_step_gap = if pulse.recent_timeouts > 0 || has_loop_streak {
-                4
-            } else {
-                10
-            };
-            if (step_i64 - prev.last_warned_step) >= min_step_gap || escalated_to_red {
-                next_state.last_warned_step = step_i64;
-                if has_loop_streak {
-                    next_state.last_loop_warned_step = step_i64;
-                }
-                next_state.last_health = Some(pulse.health);
-                let ws_str = extract_workspace_str(&payload);
-                let code_ws = if ws_str.is_empty() {
-                    false
-                } else {
-                    is_code_workspace(Path::new(ws_str))
-                };
-                messages.push(build_guard_message(
-                    &pulse,
-                    &cfg,
-                    is_subagent,
-                    &agent_name,
-                    code_ws,
-                ));
-            }
-        }
-    }
-
-    if has_zero_cache_streak
-        && (prev.last_zero_cache_warned_step == 0
-            || (step_i64 - prev.last_zero_cache_warned_step) >= 4)
-    {
-        next_state.last_zero_cache_warned_step = step_i64.max(1);
-        messages.push(format!(
-            "[AGY Hyper Quota Guard] Cold cache streak detected ({} consecutive turns with 0 cache_read_tokens, {:.1}k uncached input). Keep turns inside prompt-cache TTL, avoid mid-session model or prompt churn, or run /compact if cache fails to warm.",
-            pulse.zero_cache_streak,
-            pulse.zero_cache_input_tokens as f64 / 1000.0
-        ));
-    }
-
-    if let Some(evidence) = four_x_evidence {
-        if prev.last_four_x_warned_step == 0 || (step_i64 - prev.last_four_x_warned_step) >= 20 {
-            next_state.last_four_x_warned_step = step_i64.max(1);
-            messages.push(format!(
-                "[AGY Hyper Quota Guard] Custom/plugin agent invocation detected ({}) which may trigger a 4x quota multiplier in Antigravity CLI v1.5.17+. {}",
-                evidence, FOUR_X_AGENT_REMEDIATION_HINT
-            ));
-        }
-    }
-
-    if !child_alerts.is_empty() {
-        let sig = child_alerts_signature(&child_alerts);
-        if sig != prev.last_child_alert_sig || (step_i64 - prev.last_child_alert_step) >= 4 {
-            if let Some(msg) = format_child_watchdog_message(&child_alerts) {
-                next_state.last_child_alert_step = step_i64;
-                next_state.last_child_alert_sig = sig;
-                messages.push(msg);
-            }
-        }
-    }
-
-    if let Some(col) = collision_alert {
-        let col_sig = format!("{}:{}:{}", col.kind, col.latest_ts_ms, col.rel_paths.join(","));
-        if col_sig != prev.last_collision_sig {
-            next_state.last_collision_sig = col_sig;
-            messages.push(format!(
-                "[AGY Hyper Write-Race Guard] {} distinct writer sessions modified shared workspace file(s) [{}] within 5m. Re-read affected files before editing, pass `expected_etag` in `hyper_edit`, and prefer `workspace=\"share\"` (or `\"branch\"`) when spawning parallel `/swarm` or `run_workflow` writers. Instant WAL rollback is available in [Open Hyper Deck](sidecar://agy-hyper/hyper_deck/).",
-                col.writer_count,
-                col.rel_paths.join(", ")
-            ));
-        }
-    }
+    let (messages, next_state) = evaluate_pre_invocation_messages(
+        &payload,
+        &pulse,
+        &cfg,
+        is_subagent,
+        &agent_name,
+        &child_alerts,
+        collision_alert.as_ref(),
+        &prev,
+    );
 
     if messages.is_empty() {
         println!("{{}}");
@@ -1366,5 +1401,85 @@ mod tests {
         assert_eq!(parsed.last_warned_step, 10);
         assert_eq!(parsed.last_zero_cache_warned_step, 0);
         assert_eq!(parsed.last_four_x_warned_step, 0);
+    }
+
+    #[test]
+    fn routine_context_nudges_are_silenced_by_default_while_physical_alerts_stay_active() {
+        let mut cfg = HyperConfig::default();
+        assert!(!cfg.enable_context_nudges);
+        let payload = json!({ "conversationId": "conv-1" });
+        let prev = GuardState::default();
+
+        // Routine Yellow/Red token nudges are silenced by default.
+        let yellow = sample_pulse(HealthLevel::Yellow, "token_yellow", 195_000);
+        assert!(!should_emit_context_nudge(&yellow, &cfg));
+        let (msgs_y, _) =
+            evaluate_pre_invocation_messages(&payload, &yellow, &cfg, false, "", &[], None, &prev);
+        assert!(msgs_y.is_empty());
+
+        let red = sample_pulse(HealthLevel::Red, "token_red", 295_000);
+        assert!(!should_emit_context_nudge(&red, &cfg));
+        let (msgs_r, _) =
+            evaluate_pre_invocation_messages(&payload, &red, &cfg, false, "", &[], None, &prev);
+        assert!(msgs_r.is_empty());
+
+        // Transient 2-turn cold cache is ignored; >=3 triggers Quota Guard.
+        let mut zc2 = sample_pulse(HealthLevel::Green, "healthy", 40_000);
+        zc2.zero_cache_streak = 2;
+        let (msgs_zc2, _) =
+            evaluate_pre_invocation_messages(&payload, &zc2, &cfg, false, "", &[], None, &prev);
+        assert!(msgs_zc2.is_empty());
+
+        let mut zc3 = sample_pulse(HealthLevel::Green, "healthy", 40_000);
+        zc3.zero_cache_streak = 3;
+        zc3.zero_cache_input_tokens = 35_000;
+        let (msgs_zc3, _) =
+            evaluate_pre_invocation_messages(&payload, &zc3, &cfg, false, "", &[], None, &prev);
+        assert_eq!(msgs_zc3.len(), 1);
+        assert!(msgs_zc3[0].contains("[AGY Hyper Quota Guard]"));
+
+        // Hard physical guards (loop, 4x, child watchdog, write collision) remain active.
+        let mut hard = sample_pulse(HealthLevel::Red, "token_red", 295_000);
+        hard.consecutive_error_streak = 2;
+        hard.four_x_agent_evidence = Some("custom-agent".into());
+        let child = ChildSubagentAlert {
+            conversation_id: "cccccccc-1111-2222-3333-444444444444".into(),
+            agent_name: "research".into(),
+            title: "Scan".into(),
+            consecutive_error_streak: 0,
+            last_error_summary: None,
+            idle_secs: 120,
+            stalled: true,
+        };
+        let col = hyper_core::wal::WriteCollisionAlert {
+            kind: "same_file_race".into(),
+            workspace_root: "/tmp/ws".into(),
+            writer_count: 2,
+            rel_paths: vec!["src/lib.rs".into()],
+            latest_ts_ms: 1_700_000_000_000,
+        };
+        let (msgs_hard, _) = evaluate_pre_invocation_messages(
+            &payload,
+            &hard,
+            &cfg,
+            false,
+            "",
+            &[child],
+            Some(&col),
+            &prev,
+        );
+        assert_eq!(msgs_hard.len(), 4);
+        assert!(msgs_hard.iter().any(|m| m.contains("AGY Hyper Loop Guard")));
+        assert!(msgs_hard.iter().any(|m| m.contains("4x quota multiplier")));
+        assert!(msgs_hard.iter().any(|m| m.contains("AGY Hyper Subagent Watchdog")));
+        assert!(msgs_hard.iter().any(|m| m.contains("AGY Hyper Write-Race Guard")));
+
+        // Opting into `enable_context_nudges = true` restores routine watermark nudges.
+        cfg.enable_context_nudges = true;
+        assert!(should_emit_context_nudge(&red, &cfg));
+        let (msgs_optin, _) =
+            evaluate_pre_invocation_messages(&payload, &red, &cfg, false, "", &[], None, &prev);
+        assert_eq!(msgs_optin.len(), 1);
+        assert!(msgs_optin[0].contains("[AGY Hyper Redline Guard]"));
     }
 }

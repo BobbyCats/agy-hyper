@@ -329,7 +329,7 @@ enum ConfigAction {
         name: String,
     },
     Toggle {
-        /// prewarm_tier2 | block_secret_files | allow_custom_argv_checks | enable_ui_pill | enable_watchdog_notify | burn_pet_enabled | enable_update_check | enable_mcp_read | enable_mcp_edit | enable_mcp_check | session_naming
+        /// prewarm_tier2 | block_secret_files | allow_custom_argv_checks | enable_ui_pill | enable_context_nudges | enable_watchdog_notify | burn_pet_enabled | enable_update_check | enable_mcp_read | enable_mcp_edit | enable_mcp_check | session_naming
         key: String,
         value: bool,
     },
